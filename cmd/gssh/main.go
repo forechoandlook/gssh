@@ -252,9 +252,9 @@ func handleList() error {
 		return nil
 	}
 
-	fmt.Println("ID    HOST              USER    STATUS")
+	fmt.Println("ID                                      HOST              USER    STATUS")
 	for _, s := range sessions {
-		fmt.Printf("%-5s %-17s %-7s %s\n", s.ID[:8], s.Host, s.User, s.Status)
+		fmt.Printf("%-38s %-17s %-7s %s\n", s.ID, s.Host, s.User, s.Status)
 	}
 
 	return nil

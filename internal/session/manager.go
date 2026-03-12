@@ -14,8 +14,8 @@ import (
 
 // Manager manages SSH sessions
 type Manager struct {
-	sessions   map[string]*ManagedSession
-	defaultID  string
+	sessions  map[string]*ManagedSession
+	defaultID string
 	mu         sync.RWMutex
 	forwards   map[string]*portforward.Forwarder
 	forwardMu  sync.RWMutex
@@ -114,6 +114,7 @@ func (m *Manager) Disconnect(sessionID string) error {
 
 	ms.Status = "disconnected"
 
+	// Clear default ID when disconnecting
 	if m.defaultID == sessionID {
 		m.defaultID = ""
 	}
@@ -139,7 +140,9 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	// Create new connection
 	sshClient, err := client.Connect(ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath)
 	if err != nil {
+		ms.mu.Lock()
 		ms.Status = "disconnected"
+		ms.mu.Unlock()
 		return nil, err
 	}
 
@@ -147,6 +150,13 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	ms.SSHClient = sshClient
 	ms.Status = "connected"
 	ms.mu.Unlock()
+
+	// Restore default ID if it was cleared
+	m.mu.Lock()
+	if m.defaultID == "" {
+		m.defaultID = sessionID
+	}
+	m.mu.Unlock()
 
 	// Restore forwards
 	m.restoreForwards(ms)
