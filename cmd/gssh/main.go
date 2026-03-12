@@ -1,10 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"strings"
@@ -88,18 +88,26 @@ func sendRequest(method string, params interface{}) ([]byte, error) {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
+	// Add newline to signal end of request
+	reqData = append(reqData, '\n')
+
 	_, err = conn.Write(reqData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
 
-	respData, err := io.ReadAll(conn)
+	// Read line by line
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadBytes('\n')
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
+	// Remove trailing newline
+	line = line[:len(line)-1]
+
 	var resp protocol.Response
-	if err := json.Unmarshal(respData, &resp); err != nil {
+	if err := json.Unmarshal(line, &resp); err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 
@@ -190,13 +198,16 @@ func handleReconnect() error {
 }
 
 func handleExec() error {
-	sessionID := flag.String("s", "", "Session ID")
-	flag.CommandLine.Parse(flag.Args()[1:])
+	// Get remaining args after "exec"
+	args := flag.Args()[1:]
 
-	if flag.NArg() < 2 {
+	sessionID := flag.String("s", "", "Session ID")
+	flag.CommandLine.Parse(args)
+
+	if flag.NArg() < 1 {
 		return fmt.Errorf("command required")
 	}
-	command := strings.Join(flag.Args()[1:], " ")
+	command := strings.Join(flag.Args(), " ")
 
 	params := protocol.ExecParams{
 		SessionID: *sessionID,
@@ -250,13 +261,15 @@ func handleList() error {
 }
 
 func handleUse() error {
-	if flag.NArg() < 2 {
+	flag.CommandLine.Parse(flag.Args()[1:])
+
+	if flag.NArg() < 1 {
 		return fmt.Errorf("session ID required")
 	}
-	sessionID := flag.Args()[1]
+	sessionIDStr := flag.Arg(0)
 
 	params := protocol.UseParams{
-		SessionID: sessionID,
+		SessionID: sessionIDStr,
 	}
 
 	_, err := sendRequest("use", params)
@@ -264,7 +277,7 @@ func handleUse() error {
 		return err
 	}
 
-	fmt.Printf("Using session: %s\n", sessionID)
+	fmt.Printf("Using session: %s\n", sessionIDStr)
 	return nil
 }
 
@@ -331,10 +344,12 @@ func handleForwards() error {
 }
 
 func handleForwardClose() error {
-	if flag.NArg() < 2 {
+	flag.CommandLine.Parse(flag.Args()[1:])
+
+	if flag.NArg() < 1 {
 		return fmt.Errorf("forward ID required")
 	}
-	forwardID := flag.Args()[1]
+	forwardID := flag.Arg(0)
 
 	params := protocol.ForwardCloseParams{
 		ForwardID: forwardID,

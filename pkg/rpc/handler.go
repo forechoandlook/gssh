@@ -170,6 +170,8 @@ func handleConnection(conn net.Conn, handler *Handler) {
 			continue
 		}
 
+		// Add newline to flush
+		response = append(response, '\n')
 		_, err = conn.Write(response)
 		if err != nil {
 			log.Printf("Write error: %v", err)

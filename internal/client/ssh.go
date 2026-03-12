@@ -15,6 +15,20 @@ type SSHClient struct {
 	Client *ssh.Client
 }
 
+// KeyboardInteractiveHandler handles keyboard-interactive authentication
+type KeyboardInteractiveHandler struct {
+	Password string
+}
+
+// Challenge implements ssh.KeyboardInteractiveChallenge
+func (k *KeyboardInteractiveHandler) Challenge(name, instruction string, questions []string, echoes []bool) ([]string, error) {
+	answers := make([]string, len(questions))
+	for i := range questions {
+		answers[i] = k.Password
+	}
+	return answers, nil
+}
+
 // NewSSHClient creates a new SSH client
 func NewSSHClient(user, host string, port int, authMethods ...ssh.AuthMethod) (*SSHClient, error) {
 	config := &ssh.ClientConfig{
@@ -54,6 +68,12 @@ func NewAuthMethodFromPassword(password string) ssh.AuthMethod {
 	return ssh.Password(password)
 }
 
+// NewAuthMethodFromKeyboardInteractive creates keyboard-interactive auth
+func NewAuthMethodFromKeyboardInteractive(password string) ssh.AuthMethod {
+	handler := &KeyboardInteractiveHandler{Password: password}
+	return ssh.KeyboardInteractive(handler.Challenge)
+}
+
 // Connect establishes an SSH connection
 func Connect(user, host string, port int, password, keyPath string) (*SSHClient, error) {
 	var authMethods []ssh.AuthMethod
@@ -67,10 +87,12 @@ func Connect(user, host string, port int, password, keyPath string) (*SSHClient,
 	}
 
 	if password != "" {
+		// Try both password and keyboard-interactive
 		authMethods = append(authMethods, NewAuthMethodFromPassword(password))
+		authMethods = append(authMethods, NewAuthMethodFromKeyboardInteractive(password))
 	}
 
-	// If no auth methods, use empty list
+	// If no auth methods, return error
 	if len(authMethods) == 0 {
 		return nil, fmt.Errorf("no authentication method provided")
 	}
