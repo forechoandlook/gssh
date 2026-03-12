@@ -1,0 +1,378 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+
+	"gssh/internal/protocol"
+)
+
+const (
+	defaultSocketPath = "/tmp/gssh.sock"
+)
+
+var (
+	socketPath = flag.String("socket", defaultSocketPath, "Unix socket path")
+)
+
+func main() {
+	flag.Parse()
+
+	if flag.NArg() < 1 {
+		printUsage()
+		os.Exit(1)
+	}
+
+	cmd := flag.Arg(0)
+
+	var err error
+	switch cmd {
+	case "connect":
+		err = handleConnect()
+	case "disconnect":
+		err = handleDisconnect()
+	case "reconnect":
+		err = handleReconnect()
+	case "exec":
+		err = handleExec()
+	case "list", "ls":
+		err = handleList()
+	case "use":
+		err = handleUse()
+	case "forward":
+		err = handleForward()
+	case "forwards":
+		err = handleForwards()
+	case "forward-close":
+		err = handleForwardClose()
+	case "help", "-h", "--help":
+		printUsage()
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", cmd)
+		printUsage()
+		os.Exit(1)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func sendRequest(method string, params interface{}) ([]byte, error) {
+	conn, err := net.Dial("unix", *socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to daemon: %w", err)
+	}
+	defer conn.Close()
+
+	paramsJSON, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal params: %w", err)
+	}
+
+	req := protocol.Request{
+		JSONRPC: "2.0",
+		Method:  method,
+		Params:  paramsJSON,
+		ID:      1,
+	}
+
+	reqData, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	_, err = conn.Write(reqData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+
+	respData, err := io.ReadAll(conn)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	var resp protocol.Response
+	if err := json.Unmarshal(respData, &resp); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	if resp.Error != nil {
+		return nil, fmt.Errorf("RPC error: %s", resp.Error.Message)
+	}
+
+	result, err := json.Marshal(resp.Result)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal result: %w", err)
+	}
+
+	return result, nil
+}
+
+func handleConnect() error {
+	user := flag.String("u", "", "Username")
+	host := flag.String("h", "", "Host")
+	port := flag.Int("p", 22, "Port")
+	password := flag.String("P", "", "Password")
+	keyPath := flag.String("i", "", "SSH key path")
+
+	flag.CommandLine.Parse(flag.Args()[1:])
+
+	if *user == "" || *host == "" {
+		return fmt.Errorf("user and host are required")
+	}
+
+	params := protocol.ConnectParams{
+		User:     *user,
+		Host:     *host,
+		Port:     *port,
+		Password: *password,
+		KeyPath:  *keyPath,
+	}
+
+	result, err := sendRequest("connect", params)
+	if err != nil {
+		return err
+	}
+
+	var session protocol.Session
+	if err := json.Unmarshal(result, &session); err != nil {
+		return fmt.Errorf("failed to parse result: %w", err)
+	}
+
+	fmt.Printf("Connected: %s@%s (ID: %s)\n", session.User, session.Host, session.ID)
+	return nil
+}
+
+func handleDisconnect() error {
+	sessionID := flag.String("s", "", "Session ID")
+	flag.CommandLine.Parse(flag.Args()[1:])
+
+	params := protocol.DisconnectParams{
+		SessionID: *sessionID,
+	}
+
+	_, err := sendRequest("disconnect", params)
+	if err != nil {
+		return err
+	}
+
+	fmt.Println("Disconnected")
+	return nil
+}
+
+func handleReconnect() error {
+	sessionID := flag.String("s", "", "Session ID")
+	flag.CommandLine.Parse(flag.Args()[1:])
+
+	params := protocol.ReconnectParams{
+		SessionID: *sessionID,
+	}
+
+	result, err := sendRequest("reconnect", params)
+	if err != nil {
+		return err
+	}
+
+	var session protocol.Session
+	if err := json.Unmarshal(result, &session); err != nil {
+		return fmt.Errorf("failed to parse result: %w", err)
+	}
+
+	fmt.Printf("Reconnected: %s@%s (ID: %s)\n", session.User, session.Host, session.ID)
+	return nil
+}
+
+func handleExec() error {
+	sessionID := flag.String("s", "", "Session ID")
+	flag.CommandLine.Parse(flag.Args()[1:])
+
+	if flag.NArg() < 2 {
+		return fmt.Errorf("command required")
+	}
+	command := strings.Join(flag.Args()[1:], " ")
+
+	params := protocol.ExecParams{
+		SessionID: *sessionID,
+		Command:   command,
+	}
+
+	result, err := sendRequest("exec", params)
+	if err != nil {
+		return err
+	}
+
+	var execResult protocol.ExecResult
+	if err := json.Unmarshal(result, &execResult); err != nil {
+		return fmt.Errorf("failed to parse result: %w", err)
+	}
+
+	fmt.Print(execResult.Stdout)
+	if execResult.Stderr != "" {
+		fmt.Fprintf(os.Stderr, "%s", execResult.Stderr)
+	}
+
+	if execResult.ExitCode != 0 {
+		os.Exit(execResult.ExitCode)
+	}
+
+	return nil
+}
+
+func handleList() error {
+	result, err := sendRequest("list", nil)
+	if err != nil {
+		return err
+	}
+
+	var sessions []*protocol.Session
+	if err := json.Unmarshal(result, &sessions); err != nil {
+		return fmt.Errorf("failed to parse result: %w", err)
+	}
+
+	if len(sessions) == 0 {
+		fmt.Println("No sessions")
+		return nil
+	}
+
+	fmt.Println("ID    HOST              USER    STATUS")
+	for _, s := range sessions {
+		fmt.Printf("%-5s %-17s %-7s %s\n", s.ID[:8], s.Host, s.User, s.Status)
+	}
+
+	return nil
+}
+
+func handleUse() error {
+	if flag.NArg() < 2 {
+		return fmt.Errorf("session ID required")
+	}
+	sessionID := flag.Args()[1]
+
+	params := protocol.UseParams{
+		SessionID: sessionID,
+	}
+
+	_, err := sendRequest("use", params)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Using session: %s\n", sessionID)
+	return nil
+}
+
+func handleForward() error {
+	sessionID := flag.String("s", "", "Session ID")
+	local := flag.Int("l", 0, "Local port")
+	remote := flag.Int("r", 0, "Remote port")
+	isRemote := flag.Bool("R", false, "Remote port forward")
+
+	flag.CommandLine.Parse(flag.Args()[1:])
+
+	if *local == 0 || *remote == 0 {
+		return fmt.Errorf("local and remote ports are required")
+	}
+
+	forwardType := "local"
+	if *isRemote {
+		forwardType = "remote"
+	}
+
+	params := protocol.ForwardParams{
+		SessionID: *sessionID,
+		Type:      forwardType,
+		Local:     *local,
+		Remote:    *remote,
+	}
+
+	result, err := sendRequest("forward", params)
+	if err != nil {
+		return err
+	}
+
+	var forward protocol.Forward
+	if err := json.Unmarshal(result, &forward); err != nil {
+		return fmt.Errorf("failed to parse result: %w", err)
+	}
+
+	fmt.Printf("Forward started: %s %d:%d (ID: %s)\n", forward.Type, forward.Local, forward.Remote, forward.ID)
+	return nil
+}
+
+func handleForwards() error {
+	result, err := sendRequest("forwards", nil)
+	if err != nil {
+		return err
+	}
+
+	var forwards []*protocol.Forward
+	if err := json.Unmarshal(result, &forwards); err != nil {
+		return fmt.Errorf("failed to parse result: %w", err)
+	}
+
+	if len(forwards) == 0 {
+		fmt.Println("No forwards")
+		return nil
+	}
+
+	fmt.Println("ID    LOCAL    REMOTE    TYPE")
+	for _, f := range forwards {
+		fmt.Printf("%-5s %-7d %-8d %s\n", f.ID[:8], f.Local, f.Remote, f.Type)
+	}
+
+	return nil
+}
+
+func handleForwardClose() error {
+	if flag.NArg() < 2 {
+		return fmt.Errorf("forward ID required")
+	}
+	forwardID := flag.Args()[1]
+
+	params := protocol.ForwardCloseParams{
+		ForwardID: forwardID,
+	}
+
+	_, err := sendRequest("forward_close", params)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Forward %s closed\n", forwardID)
+	return nil
+}
+
+func printUsage() {
+	fmt.Println(`gssh - SSH Session Manager for Agents
+
+Usage:
+  gssh connect user@host [-p port] [-i key_path] [-P password]
+  gssh disconnect [-s session_id]
+  gssh reconnect [-s session_id]
+  gssh exec [-s session_id] "command"
+  gssh list
+  gssh use <session_id>
+  gssh forward [-s session_id] -l local_port -r remote_port
+  gssh forward -R -l local_port -r remote_port  # remote forward
+  gssh forwards
+  gssh forward-close <forward_id>
+
+Options:
+  -socket path    Unix socket path (default: /tmp/gssh.sock)
+  -s session_id   Session ID
+  -u user         Username
+  -h host         Host
+  -p port         Port (default: 22)
+  -P password     Password
+  -i key_path     SSH key path
+  -l local        Local port
+  -r remote       Remote port
+  -R              Remote port forward`)
+}

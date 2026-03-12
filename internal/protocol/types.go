@@ -1,0 +1,90 @@
+package protocol
+
+import "encoding/json"
+
+// Session represents an SSH session
+type Session struct {
+	ID       string `json:"id"`
+	Host     string `json:"host"`
+	User     string `json:"user"`
+	Port     int    `json:"port"`
+	Status   string `json:"status"`
+	LastCmd  string `json:"last_cmd,omitempty"`
+	Password string `json:"-"`
+	KeyPath  string `json:"key_path,omitempty"`
+}
+
+// Forward represents a port forward
+type Forward struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"` // "local" or "remote"
+	Local  int    `json:"local"`
+	Remote int    `json:"remote"`
+}
+
+// ExecResult represents command execution result
+type ExecResult struct {
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+	ExitCode int    `json:"exit_code"`
+}
+
+// Request represents a JSON-RPC request
+type Request struct {
+	JSONRPC string          `json:"jsonrpc"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	ID      interface{}     `json:"id"`
+}
+
+// Response represents a JSON-RPC response
+type Response struct {
+	JSONRPC string      `json:"jsonrpc"`
+	Result  interface{} `json:"result,omitempty"`
+	Error   *Error      `json:"error,omitempty"`
+	ID      interface{} `json:"id"`
+}
+
+// Error represents a JSON-RPC error
+type Error struct {
+	Code    int         `json:"code"`
+	Message string      `json:"message"`
+	Data    interface{} `json:"data,omitempty"`
+}
+
+// Request params types
+type ConnectParams struct {
+	User     string `json:"user"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Password string `json:"password,omitempty"`
+	KeyPath  string `json:"key_path,omitempty"`
+}
+
+type DisconnectParams struct {
+	SessionID string `json:"session_id"`
+}
+
+type ReconnectParams struct {
+	SessionID string `json:"session_id"`
+}
+
+type ExecParams struct {
+	SessionID string `json:"session_id,omitempty"`
+	Command   string `json:"command"`
+}
+
+type ForwardParams struct {
+	SessionID string `json:"session_id,omitempty"`
+	Type      string `json:"type"` // "local" or "remote"
+	Local     int    `json:"local"`
+	Remote    int    `json:"remote"`
+}
+
+type ForwardCloseParams struct {
+	ForwardID string `json:"forward_id"`
+}
+
+type UseParams struct {
+	SessionID string `json:"session_id"`
+}
