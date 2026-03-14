@@ -365,19 +365,20 @@ func handleForwardClose() error {
 }
 
 func printUsage() {
-	fmt.Println(`gssh - SSH Session Manager for Agents
+	fmt.Println(`gssh - SSH Session Manager for Agents (Stateless)
 
 Usage:
-  gssh connect user@host [-p port] [-i key_path] [-P password]
+  gssh connect -u user -h host [-p port] [-i key_path] [-P password]
   gssh disconnect [-s session_id]
   gssh reconnect [-s session_id]
   gssh exec [-s session_id] "command"
   gssh list
   gssh use <session_id>
   gssh forward [-s session_id] -l local_port -r remote_port
-  gssh forward -R -l local_port -r remote_port  # remote forward
   gssh forwards
   gssh forward-close <forward_id>
+
+Note: For sudo commands, use key-based authentication or configure passwordless sudo.
 
 Options:
   -socket path    Unix socket path (default: /tmp/gssh.sock)
