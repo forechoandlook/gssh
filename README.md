@@ -13,6 +13,8 @@ gssh 是一个供 Agent 使用的 SSH Session 管理工具。通过 Go 语言实
 
 ## 安装
 
+### 方式一：使用安装脚本
+
 ```bash
 # 克隆项目
 git clone <repository-url>
@@ -21,59 +23,107 @@ cd gssh
 # 构建
 go build -o bin/daemon cmd/daemon/main.go
 go build -o bin/gssh cmd/gssh/main.go
+
+# 安装（会自动设置为系统服务）
+./homebrew/install.sh
+```
+
+### 方式二：手动安装
+
+```bash
+# 克隆项目
+git clone <repository-url>
+cd gssh
+
+# 构建
+go build -o bin/daemon cmd/daemon/main.go
+go build -o bin/gssh cmd/gssh/main.go
+
+# 复制到系统路径
+cp bin/daemon /usr/local/bin/gssh-daemon
+cp bin/gssh /usr/local/bin/gssh
+```
+
+## 服务管理（macOS）
+
+### 使用 launchctl
+
+```bash
+# 启动服务
+launchctl start com.gssh.daemon
+
+# 停止服务
+launchctl stop com.gssh.daemon
+
+# 查看状态
+launchctl list | grep gssh
+
+# 卸载服务
+launchctl unload ~/Library/LaunchAgents/gssh.plist
+rm ~/Library/LaunchAgents/gssh.plist
+```
+
+### 使用 Homebrew services
+
+```bash
+# 启动（首次安装后自动启动）
+brew services start gssh
+
+# 停止
+brew services stop gssh
+
+# 查看状态
+brew services list
+
+# 重启
+brew services restart gssh
 ```
 
 ## 使用方法
 
-### 启动 daemon
-
-```bash
-./bin/daemon -socket /tmp/gssh.sock &
-```
-
 ### 连接 SSH（密码认证）
 
 ```bash
-./bin/gssh connect -u admin1 -h 139.196.175.163 -p 7080 -P 1234
+gssh connect -u admin1 -h 139.196.175.163 -p 7080 -P 1234
 ```
 
 ### 连接 SSH（密钥认证）
 
 ```bash
-./bin/gssh connect -u admin1 -h example.com -i ~/.ssh/id_rsa
+gssh connect -u admin1 -h example.com -i ~/.ssh/id_rsa
 ```
 
 ### 执行命令
 
 ```bash
 # 使用默认 session
-./bin/gssh exec "ls -la"
+gssh exec "ls -la"
 
 # 指定 session
-./bin/gssh exec -s <session_id> "pwd"
+gssh exec -s <session_id> "pwd"
 ```
 
 ### 端口转发
 
 ```bash
 # 本地端口转发：本地 8080 -> 远程 80
-./bin/gssh forward -l 8080 -r 80
+gssh forward -l 8080 -r 80
 ```
 
 ### Session 管理
 
 ```bash
 # 列出所有 session
-./bin/gssh list
+gssh list
 
 # 切换默认 session
-./bin/gssh use <session_id>
+gssh use <session_id>
 
 # 断开 session
-./bin/gssh disconnect -s <session_id>
+gssh disconnect -s <session_id>
 
 # 重连 session
-./bin/gssh reconnect -s <session_id>
+gssh reconnect -s <session_id>
 ```
 
 ## 命令行选项
@@ -108,3 +158,4 @@ go test ./...
 - `internal/portforward/` - 端口转发
 - `internal/protocol/` - 协议类型定义
 - `pkg/rpc/` - RPC 处理器
+- `homebrew/` - Homebrew 安装文件
