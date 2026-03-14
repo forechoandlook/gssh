@@ -13,26 +13,26 @@ gssh 是一个供 Agent 使用的 SSH Session 管理工具。通过 Go 语言实
 
 ## 安装
 
-### 方式一：使用安装脚本
+### 方式一：Homebrew（推荐）
 
 ```bash
-# 克隆项目
-git clone <repository-url>
-cd gssh
+# 添加 tap（未来会支持）
+# brew tap forechoandlook/gssh
+# brew install gssh
 
-# 构建
+# 暂时使用手动安装方式
+git clone https://github.com/forechoandlook/gssh.git
+cd gssh
 go build -o bin/daemon cmd/daemon/main.go
 go build -o bin/gssh cmd/gssh/main.go
-
-# 安装（会自动设置为系统服务）
 ./homebrew/install.sh
 ```
 
-### 方式二：手动安装
+### 方式二：直接安装
 
 ```bash
 # 克隆项目
-git clone <repository-url>
+git clone https://github.com/forechoandlook/gssh.git
 cd gssh
 
 # 构建
@@ -77,6 +77,20 @@ brew services list
 
 # 重启
 brew services restart gssh
+```
+
+### 使用 PM2（跨平台）
+
+```bash
+# 安装 PM2
+npm install -g pm2
+
+# 启动 daemon
+pm2 start gssh-daemon.sh --name gssh
+
+# 保存并设置开机自启
+pm2 save
+pm2 startup
 ```
 
 ## 使用方法
