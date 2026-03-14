@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build artifacts
+bin/
+*.exe
+
+# Development files
+.git/
+.gitignore
+*.md
+!README.md
+
+# Go files
+go.mod
+go.sum
+cmd/
+internal/
+pkg/
+
+# IDE
+.idea/
+.vscode/
