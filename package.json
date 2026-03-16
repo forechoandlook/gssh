@@ -1,0 +1,25 @@
+{
+  "name": "gssh-agent",
+  "version": "1.0.0",
+  "description": "SSH Session Manager for Agents",
+  "bin": {
+    "gssh": "bin/gssh",
+    "gssh-daemon": "bin/gssh-daemon"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/forechoandlook/gssh.git"
+  },
+  "keywords": [
+    "ssh",
+    "agent",
+    "session-manager",
+    "port-forwarding"
+  ],
+  "author": "",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/forechoandlook/gssh/issues"
+  },
+  "homepage": "https://github.com/forechoandlook/gssh#readme"
+}
