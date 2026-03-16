@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"gssh/internal/protocol"
+
+	"golang.org/x/term"
 )
 
 const (
@@ -66,6 +70,50 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// readPassword reads password from terminal without echo
+func readPassword() (string, error) {
+	// Check if stdin is a terminal
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		// Try to read from stdin
+		reader := bufio.NewReader(os.Stdin)
+		fmt.Print("Password: ")
+		password, err := reader.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSuffix(password, "\n"), nil
+	}
+
+	fmt.Print("Password: ")
+	bytePassword, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Println()
+	if err != nil {
+		return "", err
+	}
+	return string(bytePassword), nil
+}
+
+// readPassphrase reads passphrase from terminal without echo
+func readPassphrase() (string, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		reader := bufio.NewReader(os.Stdin)
+		fmt.Print("Key passphrase: ")
+		passphrase, err := reader.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSuffix(passphrase, "\n"), nil
+	}
+
+	fmt.Print("Key passphrase: ")
+	bytePassphrase, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Println()
+	if err != nil {
+		return "", err
+	}
+	return string(bytePassphrase), nil
 }
 
 func sendRequest(method string, params interface{}) ([]byte, error) {
@@ -133,11 +181,35 @@ func handleConnect() error {
 	port := flag.Int("p", 22, "Port")
 	password := flag.String("P", "", "Password")
 	keyPath := flag.String("i", "", "SSH key path")
+	askPassword := flag.Bool("ask-pass", false, "Ask for password interactively")
+	askPassphrase := flag.Bool("ask-passphrase", false, "Ask for key passphrase interactively")
 
 	flag.CommandLine.Parse(flag.Args()[1:])
 
 	if *user == "" || *host == "" {
 		return fmt.Errorf("user and host are required")
+	}
+
+	// If no password provided via flag and -ask-pass is set, read interactively
+	if *password == "" && *askPassword {
+		p, err := readPassword()
+		if err != nil {
+			return fmt.Errorf("failed to read password: %w", err)
+		}
+		*password = p
+	}
+
+	// If key path provided and -ask-passphrase is set, read interactively
+	if *keyPath != "" && *askPassphrase {
+		passphrase, err := readPassphrase()
+		if err != nil {
+			return fmt.Errorf("failed to read passphrase: %w", err)
+		}
+		// Note: Passphrase support would require modifying the SSH client
+		// For now, we'll just warn that it's not supported
+		if passphrase != "" {
+			fmt.Println("Note: Passphrase for keys is not yet supported, ignoring")
+		}
 	}
 
 	params := protocol.ConnectParams{
@@ -479,7 +551,7 @@ func printUsage() {
 	fmt.Println(`gssh - SSH Session Manager for Agents (Stateless)
 
 Usage:
-  gssh connect -u user -h host [-p port] [-i key_path] [-P password]
+  gssh connect -u user -h host [-p port] [-i key_path] [-P password] [--ask-pass]
   gssh disconnect [-s session_id]
   gssh reconnect [-s session_id]
   gssh exec [-s session_id] "command"
@@ -494,18 +566,32 @@ Usage:
 Note: For sudo commands, use key-based authentication or configure passwordless sudo.
 
 Options:
-  -socket path    Unix socket path (default: /tmp/gssh.sock)
-  -s session_id   Session ID
-  -u user         Username
-  -h host         Host
-  -p port         Port (default: 22)
-  -P password     Password
-  -i key_path     SSH key path
-  -l local        Local port
-  -r remote       Remote port
-  -R              Remote port forward
-  -put            Upload mode (local -> remote)
-  -get            Download mode (remote -> local)
-  -c command      SFTP command (ls, mkdir, rm)
-  -p path         Path for SFTP command`)
+  -socket path        Unix socket path (default: /tmp/gssh.sock)
+  -s session_id       Session ID
+  -u user             Username
+  -h host             Host
+  -p port             Port (default: 22)
+  -P password         Password (or use --ask-pass for interactive input)
+  -i key_path        SSH key path
+  -l local            Local port
+  -r remote           Remote port
+  -R                  Remote port forward
+  -put                Upload mode (local -> remote)
+  -get                Download mode (remote -> local)
+  -c command          SFTP command (ls, mkdir, rm)
+  -p path             Path for SFTP command
+  --ask-pass          Interactively ask for password (secure)
+  --ask-passphrase    Interactively ask for key passphrase (secure)`)
+}
+
+// Restore terminal on exit
+func init() {
+	// Setup cleanup to restore terminal state on unexpected exit
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-c
+		term.Restore(int(os.Stdin.Fd()), &term.State{})
+		os.Exit(1)
+	}()
 }

@@ -6,6 +6,7 @@ require (
 	github.com/google/uuid v1.5.0
 	github.com/pkg/sftp v1.13.6
 	golang.org/x/crypto v0.18.0
+	golang.org/x/term v0.16.0
 )
 
 require (
