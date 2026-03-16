@@ -10,6 +10,7 @@ import (
 	"gssh/internal/protocol"
 
 	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
 )
 
 // Manager manages SSH sessions
@@ -23,17 +24,17 @@ type Manager struct {
 
 // ManagedSession wraps a session with additional state
 type ManagedSession struct {
-	ID        string
-	Host      string
-	User      string
-	Port      int
-	Status    string
-	Password  string
-	KeyPath   string
-	SSHClient *client.SSHClient
-	LastCmd   string
-	Forwards  map[string]*portforward.Forwarder
-	mu        sync.RWMutex
+	ID                 string
+	Host               string
+	User               string
+	Port               int
+	Status             string
+	Password           string
+	KeyPath            string
+	SSHClient          *client.SSHClient
+	LastCmd            string
+	Forwards           map[string]*portforward.Forwarder
+	mu                 sync.RWMutex
 }
 
 // NewManager creates a new session manager
@@ -180,23 +181,47 @@ func (m *Manager) Exec(sessionID, command string) (*protocol.ExecResult, error) 
 	}
 
 	ms.mu.RLock()
-	defer ms.mu.RUnlock()
-
 	if ms.SSHClient == nil {
+		ms.mu.RUnlock()
 		return nil, fmt.Errorf("session not connected")
 	}
+	ms.mu.RUnlock()
 
-	stdout, stderr, exitCode, err := ms.SSHClient.Exec(command)
-	if err != nil && exitCode == 0 {
-		return nil, err
+	// 复用 SSH 连接，创建新的 session 执行命令
+	session, err := ms.SSHClient.Client.NewSession()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create session: %w", err)
+	}
+	defer session.Close()
+
+	// 直接执行命令，不通过 shell
+	
+	fullCmd := command
+
+	output, err := session.CombinedOutput(fullCmd)
+	if err != nil {
+		exitErr, ok := err.(*ssh.ExitError)
+		if ok {
+			ms.LastCmd = command
+			return &protocol.ExecResult{
+				Stdout:   string(output),
+				Stderr:   "",
+				ExitCode: exitErr.ExitStatus(),
+			}, nil
+		}
+		ms.LastCmd = command
+		return &protocol.ExecResult{
+			Stdout:   string(output),
+			Stderr:   "",
+			ExitCode: 0,
+		}, nil
 	}
 
 	ms.LastCmd = command
-
 	return &protocol.ExecResult{
-		Stdout:   stdout,
-		Stderr:   stderr,
-		ExitCode: exitCode,
+		Stdout:   string(output),
+		Stderr:   "",
+		ExitCode: 0,
 	}, nil
 }
 

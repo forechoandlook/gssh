@@ -3,6 +3,7 @@ package portforward
 import (
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"sync"
 
@@ -16,12 +17,12 @@ type Forwarder struct {
 	LocalPort  int
 	RemotePort int
 
-	sshClient  *ssh.Client
-	listener   net.Listener
-	conns      map[net.Conn]bool
-	mu         sync.RWMutex
-	closed     bool
-	wg         sync.WaitGroup
+	sshClient *ssh.Client
+	listener  net.Listener
+	conns     map[net.Conn]bool
+	mu        sync.RWMutex
+	closed    bool
+	wg        sync.WaitGroup
 }
 
 // NewForwarder creates a new port forwarder
@@ -42,6 +43,10 @@ func NewForwarder(sshClient *ssh.Client, forwardType string, localPort, remotePo
 			return nil, fmt.Errorf("failed to listen on %s: %w", addr, err)
 		}
 		f.listener = listener
+		log.Printf("[portforward] Local forward: localhost:%d -> remote:%d", localPort, remotePort)
+	} else if forwardType == "remote" {
+		// Remote port forward: remote:remotePort -> localhost:localPort
+		log.Printf("[portforward] Remote forward: remote:%d -> localhost:%d", remotePort, localPort)
 	}
 
 	return f, nil
@@ -51,7 +56,7 @@ func NewForwarder(sshClient *ssh.Client, forwardType string, localPort, remotePo
 func (f *Forwarder) Start() {
 	if f.Type == "local" {
 		f.startLocalForward()
-	} else {
+	} else if f.Type == "remote" {
 		f.startRemoteForward()
 	}
 }
@@ -98,12 +103,17 @@ func (f *Forwarder) handleLocalConnection(localConn net.Conn) {
 		f.mu.Unlock()
 	}()
 
+	log.Printf("[portforward] Connection accepted from %s", localConn.RemoteAddr())
+
 	remoteAddr := fmt.Sprintf("localhost:%d", f.RemotePort)
 	remoteConn, err := f.sshClient.Dial("tcp", remoteAddr)
 	if err != nil {
+		log.Printf("[portforward] Failed to connect to remote %s: %v", remoteAddr, err)
 		return
 	}
 	defer remoteConn.Close()
+
+	log.Printf("[portforward] Tunnel established to remote %s", remoteAddr)
 
 	// Bidirectional copy
 	done := make(chan struct{})
@@ -119,14 +129,34 @@ func (f *Forwarder) handleLocalConnection(localConn net.Conn) {
 }
 
 // startRemoteForward handles remote port forwarding
+// Remote port forward: remote:remotePort -> localhost:localPort
 func (f *Forwarder) startRemoteForward() {
-	// Remote port forwarding: remote:remotePort -> localhost:localPort
 	f.wg.Add(1)
 	go func() {
 		defer f.wg.Done()
 
-		// Request the server to forward remote port
-		// This is a simplified implementation
+		// Request the SSH server to listen on remote:remotePort and forward connections to us
+		// Payload format: string (address) + uint32 (port)
+		addr := fmt.Sprintf(":%d", f.RemotePort)
+		payload := ssh.Marshal(struct {
+			Addr string
+			Port uint32
+		}{Addr: addr, Port: uint32(f.RemotePort)})
+
+		ok, _, err := f.sshClient.SendRequest("tcpip-forward", true, payload)
+		if err != nil {
+			log.Printf("[portforward] Failed to send tcpip-forward request: %v", err)
+			return
+		}
+		if !ok {
+			log.Printf("[portforward] SSH server rejected tcpip-forward request for port %d", f.RemotePort)
+			return
+		}
+
+		log.Printf("[portforward] Remote forward: SSH server listening on port %d", f.RemotePort)
+
+		// Now we need to accept forwarded connections from the SSH server
+		// The SSH server will open a "forwarded-tcpip" channel for each connection
 		for {
 			f.mu.RLock()
 			if f.closed {
@@ -135,9 +165,46 @@ func (f *Forwarder) startRemoteForward() {
 			}
 			f.mu.RUnlock()
 
-			// Wait for connections on remote side
-			// In practice, SSH server handles this
-			// This would need SSH channel forwarding
+			// Wait for a forwarded connection
+			ch, reqs, err := f.sshClient.OpenChannel("forwarded-tcpip", nil)
+			if err != nil {
+				f.mu.RLock()
+				closed := f.closed
+				f.mu.RUnlock()
+				if closed {
+					return
+				}
+				log.Printf("[portforward] Error accepting forwarded connection: %v", err)
+				continue
+			}
+
+			// Discard any requests
+			go ssh.DiscardRequests(reqs)
+
+			// Connect to local port
+			localAddr := fmt.Sprintf("localhost:%d", f.LocalPort)
+			localConn, err := net.Dial("tcp", localAddr)
+			if err != nil {
+				log.Printf("[portforward] Failed to connect to local port %d: %v", f.LocalPort, err)
+				ch.Close()
+				continue
+			}
+
+			f.mu.Lock()
+			f.conns[localConn] = true
+			f.mu.Unlock()
+
+			log.Printf("[portforward] Remote connection forwarded to localhost:%d", f.LocalPort)
+
+			// Bidirectional copy
+			go func() {
+				io.Copy(ch, localConn)
+				ch.Close()
+				localConn.Close()
+			}()
+			go func() {
+				io.Copy(localConn, ch)
+			}()
 		}
 	}()
 }
@@ -175,13 +242,15 @@ func (f *Forwarder) Restart(sshClient *ssh.Client) {
 		f.listener.Close()
 	}
 
-	// Create new listener
-	addr := fmt.Sprintf("localhost:%d", f.LocalPort)
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return
+	if f.Type == "local" {
+		// Create new listener
+		addr := fmt.Sprintf("localhost:%d", f.LocalPort)
+		listener, err := net.Listen("tcp", addr)
+		if err != nil {
+			return
+		}
+		f.listener = listener
 	}
-	f.listener = listener
 
 	f.Start()
 }
