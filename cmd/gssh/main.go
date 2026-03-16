@@ -278,12 +278,30 @@ func handleExec() error {
 	args := flag.Args()[1:]
 
 	sessionID := flag.String("s", "", "Session ID")
+	sudoPassword := flag.String("S", "", "sudo password (will prompt if empty and -s flag used)")
+	askSudoPassword := flag.Bool("ask-sudo-pass", false, "Interactively ask for sudo password")
+
 	flag.CommandLine.Parse(args)
 
 	if flag.NArg() < 1 {
 		return fmt.Errorf("command required")
 	}
 	command := strings.Join(flag.Args(), " ")
+
+	// If sudo password needed but not provided, prompt for it
+	if *askSudoPassword && *sudoPassword == "" {
+		p, err := readPassword()
+		if err != nil {
+			return fmt.Errorf("failed to read sudo password: %w", err)
+		}
+		*sudoPassword = p
+	}
+
+	// If command contains sudo and password provided, wrap the command
+	if *sudoPassword != "" && strings.Contains(command, "sudo") {
+		// Use printf to pipe password to sudo -S
+		command = fmt.Sprintf("printf '%%s\\n' '%s' | %s -S", *sudoPassword, command)
+	}
 
 	params := protocol.ExecParams{
 		SessionID: *sessionID,
@@ -554,7 +572,7 @@ Usage:
   gssh connect -u user -h host [-p port] [-i key_path] [-P password] [--ask-pass]
   gssh disconnect [-s session_id]
   gssh reconnect [-s session_id]
-  gssh exec [-s session_id] "command"
+  gssh exec [-s session_id] [-S password | --ask-sudo-pass] "sudo command"
   gssh list
   gssh use <session_id>
   gssh forward [-s session_id] -l local_port -r remote_port
@@ -573,6 +591,8 @@ Options:
   -p port             Port (default: 22)
   -P password         Password (or use --ask-pass for interactive input)
   -i key_path        SSH key path
+  -S password        sudo password (for executing sudo commands)
+  --ask-sudo-pass    Interactively ask for sudo password
   -l local            Local port
   -r remote           Remote port
   -R                  Remote port forward
@@ -580,7 +600,7 @@ Options:
   -get                Download mode (remote -> local)
   -c command          SFTP command (ls, mkdir, rm)
   -p path             Path for SFTP command
-  --ask-pass          Interactively ask for password (secure)
+  --ask-pass          Interactively ask for SSH password (secure)
   --ask-passphrase    Interactively ask for key passphrase (secure)`)
 }
 
