@@ -50,6 +50,10 @@ func main() {
 		err = handleForwards()
 	case "forward-close":
 		err = handleForwardClose()
+	case "scp":
+		err = handleSCP()
+	case "sftp":
+		err = handleSFTP()
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -364,6 +368,113 @@ func handleForwardClose() error {
 	return nil
 }
 
+func handleSCP() error {
+	sessionID := flag.String("s", "", "Session ID")
+	isUpload := flag.Bool("put", false, "Upload mode (local->remote)")
+	isDownload := flag.Bool("get", false, "Download mode (remote->local)")
+
+	flag.CommandLine.Parse(flag.Args()[1:])
+
+	if flag.NArg() < 2 {
+		return fmt.Errorf("source and destination paths required")
+	}
+
+	source := flag.Arg(0)
+	dest := flag.Arg(1)
+
+	if !*isUpload && !*isDownload {
+		return fmt.Errorf("must specify -put or -get")
+	}
+
+	params := protocol.SCPParams{
+		SessionID: *sessionID,
+		Source:    source,
+		Dest:      dest,
+		IsUpload:  *isUpload,
+	}
+
+	result, err := sendRequest("scp", params)
+	if err != nil {
+		return err
+	}
+
+	var scpResult protocol.SCPResult
+	if err := json.Unmarshal(result, &scpResult); err != nil {
+		return fmt.Errorf("failed to parse result: %w", err)
+	}
+
+	if scpResult.Success {
+		fmt.Printf("Success: %s\n", scpResult.Message)
+	} else {
+		return fmt.Errorf("failed: %s", scpResult.Message)
+	}
+
+	return nil
+}
+
+func handleSFTP() error {
+	sessionID := flag.String("s", "", "Session ID")
+	command := flag.String("c", "", "SFTP command (ls, mkdir, rm)")
+	path := flag.String("p", ".", "Path")
+
+	flag.CommandLine.Parse(flag.Args()[1:])
+
+	if *command == "" {
+		return fmt.Errorf("SFTP command required (-c ls|mkdir|rm)")
+	}
+
+	switch *command {
+	case "ls":
+		params := protocol.SFTPParams{
+			SessionID: *sessionID,
+			Command:   "ls",
+			Path:      *path,
+		}
+		result, err := sendRequest("sftp_list", params)
+		if err != nil {
+			return err
+		}
+
+		var files []string
+		if err := json.Unmarshal(result, &files); err != nil {
+			return fmt.Errorf("failed to parse result: %w", err)
+		}
+
+		for _, f := range files {
+			fmt.Println(f)
+		}
+
+	case "mkdir":
+		params := protocol.SFTPParams{
+			SessionID: *sessionID,
+			Command:   "mkdir",
+			Path:      *path,
+		}
+		_, err := sendRequest("sftp_mkdir", params)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Directory created: %s\n", *path)
+
+	case "rm":
+		params := protocol.SFTPParams{
+			SessionID: *sessionID,
+			Command:   "rm",
+			Path:      *path,
+		}
+		_, err := sendRequest("sftp_remove", params)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("File removed: %s\n", *path)
+
+	default:
+		return fmt.Errorf("unknown SFTP command: %s", *command)
+	}
+
+	return nil
+}
+
 func printUsage() {
 	fmt.Println(`gssh - SSH Session Manager for Agents (Stateless)
 
@@ -377,6 +488,8 @@ Usage:
   gssh forward [-s session_id] -l local_port -r remote_port
   gssh forwards
   gssh forward-close <forward_id>
+  gssh scp [-s session_id] [-put|-get] <source> <dest>
+  gssh sftp [-s session_id] -c <command> -p <path>
 
 Note: For sudo commands, use key-based authentication or configure passwordless sudo.
 
@@ -390,5 +503,9 @@ Options:
   -i key_path     SSH key path
   -l local        Local port
   -r remote       Remote port
-  -R              Remote port forward`)
+  -R              Remote port forward
+  -put            Upload mode (local -> remote)
+  -get            Download mode (remote -> local)
+  -c command      SFTP command (ls, mkdir, rm)
+  -p path         Path for SFTP command`)
 }

@@ -88,3 +88,26 @@ type ForwardCloseParams struct {
 type UseParams struct {
 	SessionID string `json:"session_id"`
 }
+
+// SCPParams represents SCP transfer parameters
+type SCPParams struct {
+	SessionID string `json:"session_id,omitempty"`
+	Source    string `json:"source"`
+	Dest      string `json:"dest"`
+	IsUpload  bool   `json:"is_upload"` // true = upload (local->remote), false = download (remote->local)
+}
+
+// SCPResult represents SCP transfer result
+type SCPResult struct {
+	Success  bool   `json:"success"`
+	Message  string `json:"message"`
+	Bytes    int64  `json:"bytes"`
+	Duration int64  `json:"duration_ms"`
+}
+
+// SFTPParams represents SFTP command parameters
+type SFTPParams struct {
+	SessionID string `json:"session_id,omitempty"`
+	Command   string `json:"command"` // "ls", "cd", "pwd", "mkdir", "rm", "rmdir"
+	Path      string `json:"path"`
+}

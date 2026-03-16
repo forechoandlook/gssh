@@ -2,11 +2,14 @@ package client
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/user"
 	"path/filepath"
+	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -128,6 +131,231 @@ func (c *SSHClient) Close() error {
 // LocalForward creates a local port forward (localhost -> remote)
 func (c *SSHClient) LocalForward(localPort, remotePort int) (net.Listener, error) {
 	return c.Client.Listen("tcp", fmt.Sprintf("localhost:%d", localPort))
+}
+
+// SFTPClient wraps SFTP client for file transfers
+type SFTPClient struct {
+	Client *sftp.Client
+}
+
+// NewSFTPClient creates a new SFTP client from SSH client
+func (c *SSHClient) NewSFTPClient() (*SFTPClient, error) {
+	sftpClient, err := sftp.NewClient(c.Client)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create SFTP client: %w", err)
+	}
+	return &SFTPClient{Client: sftpClient}, nil
+}
+
+// Upload uploads a local file to remote
+func (s *SFTPClient) Upload(localPath, remotePath string) (int64, error) {
+	localFile, err := os.Open(localPath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open local file: %w", err)
+	}
+	defer localFile.Close()
+
+	localInfo, err := localFile.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("failed to stat local file: %w", err)
+	}
+
+	remoteFile, err := s.Client.Create(remotePath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to create remote file: %w", err)
+	}
+	defer remoteFile.Close()
+
+	written, err := io.Copy(remoteFile, localFile)
+	if err != nil {
+		return 0, fmt.Errorf("failed to upload file: %w", err)
+	}
+
+	// Set file permissions
+	s.Client.Chmod(remotePath, localInfo.Mode())
+
+	return written, nil
+}
+
+// Download downloads a remote file to local
+func (s *SFTPClient) Download(remotePath, localPath string) (int64, error) {
+	remoteFile, err := s.Client.Open(remotePath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open remote file: %w", err)
+	}
+	defer remoteFile.Close()
+
+	localFile, err := os.Create(localPath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to create local file: %w", err)
+	}
+	defer localFile.Close()
+
+	written, err := io.Copy(localFile, remoteFile)
+	if err != nil {
+		return 0, fmt.Errorf("failed to download file: %w", err)
+	}
+
+	// Get remote file info to set local permissions
+	remoteInfo, err := s.Client.Stat(remotePath)
+	if err == nil {
+		os.Chmod(localPath, remoteInfo.Mode())
+	}
+
+	return written, nil
+}
+
+// List lists files in a remote directory
+func (s *SFTPClient) List(path string) ([]string, error) {
+	entries, err := s.Client.ReadDir(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read directory: %w", err)
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names, nil
+}
+
+// Mkdir creates a remote directory
+func (s *SFTPClient) Mkdir(path string) error {
+	return s.Client.Mkdir(path)
+}
+
+// Remove removes a remote file
+func (s *SFTPClient) Remove(path string) error {
+	return s.Client.Remove(path)
+}
+
+// Stat gets remote file info
+func (s *SFTPClient) Stat(path string) (os.FileInfo, error) {
+	return s.Client.Stat(path)
+}
+
+// Close closes the SFTP client
+func (s *SFTPClient) Close() error {
+	return s.Client.Close()
+}
+
+// TransferResult represents the result of a file transfer
+type TransferResult struct {
+	Bytes    int64
+	Duration time.Duration
+}
+
+// TransferWithProgress uploads or downloads a file with progress callback
+func (s *SFTPClient) TransferWithProgress(isUpload bool, src, dst string, progress func(int64)) (*TransferResult, error) {
+	start := time.Now()
+
+	if isUpload {
+		result, err := s.uploadWithProgress(src, dst, progress)
+		if err != nil {
+			return nil, err
+		}
+		return &TransferResult{
+			Bytes:    result,
+			Duration: time.Since(start),
+		}, nil
+	} else {
+		result, err := s.downloadWithProgress(src, dst, progress)
+		if err != nil {
+			return nil, err
+		}
+		return &TransferResult{
+			Bytes:    result,
+			Duration: time.Since(start),
+		}, nil
+	}
+}
+
+func (s *SFTPClient) uploadWithProgress(localPath, remotePath string, progress func(int64)) (int64, error) {
+	localFile, err := os.Open(localPath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open local file: %w", err)
+	}
+	defer localFile.Close()
+
+	localInfo, err := localFile.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("failed to stat local file: %w", err)
+	}
+
+	remoteFile, err := s.Client.Create(remotePath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to create remote file: %w", err)
+	}
+	defer remoteFile.Close()
+
+	// Create a writer with progress tracking
+	writer := &progressWriter{
+		w:        remoteFile,
+		progress: progress,
+		total:    localInfo.Size(),
+	}
+
+	written, err := io.Copy(writer, localFile)
+	if err != nil {
+		return 0, fmt.Errorf("failed to upload file: %w", err)
+	}
+
+	// Set file permissions
+	s.Client.Chmod(remotePath, localInfo.Mode())
+
+	return written, nil
+}
+
+func (s *SFTPClient) downloadWithProgress(remotePath, localPath string, progress func(int64)) (int64, error) {
+	remoteFile, err := s.Client.Open(remotePath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open remote file: %w", err)
+	}
+	defer remoteFile.Close()
+
+	remoteInfo, err := s.Client.Stat(remotePath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to stat remote file: %w", err)
+	}
+
+	localFile, err := os.Create(localPath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to create local file: %w", err)
+	}
+	defer localFile.Close()
+
+	// Create a writer with progress tracking
+	writer := &progressWriter{
+		w:        localFile,
+		progress: progress,
+		total:    remoteInfo.Size(),
+	}
+
+	written, err := io.Copy(writer, remoteFile)
+	if err != nil {
+		return 0, fmt.Errorf("failed to download file: %w", err)
+	}
+
+	// Set local file permissions
+	os.Chmod(localPath, remoteInfo.Mode())
+
+	return written, nil
+}
+
+type progressWriter struct {
+	w        io.Writer
+	progress func(int64)
+	total    int64
+	written  int64
+}
+
+func (pw *progressWriter) Write(p []byte) (n int, err error) {
+	n, err = pw.w.Write(p)
+	pw.written += int64(n)
+	if pw.progress != nil {
+		pw.progress(pw.written)
+	}
+	return
 }
 
 // expandPath expands ~ to home directory

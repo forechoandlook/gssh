@@ -314,6 +314,164 @@ func (m *Manager) CloseForward(forwardID string) error {
 	return nil
 }
 
+// SCP uploads or downloads files via SFTP
+func (m *Manager) SCP(sessionID, source, dest string, isUpload bool) (*protocol.SCPResult, error) {
+	m.mu.RLock()
+	var ms *ManagedSession
+	if sessionID != "" {
+		ms = m.sessions[sessionID]
+	} else if m.defaultID != "" {
+		ms = m.sessions[m.defaultID]
+	}
+	m.mu.RUnlock()
+
+	if ms == nil {
+		return nil, fmt.Errorf("session not found")
+	}
+
+	ms.mu.RLock()
+	sshClient := ms.SSHClient
+	ms.mu.RUnlock()
+
+	if sshClient == nil {
+		return nil, fmt.Errorf("session not connected")
+	}
+
+	// Create SFTP client
+	sftpClient, err := sshClient.NewSFTPClient()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create SFTP client: %w", err)
+	}
+	defer sftpClient.Close()
+
+	start := time.Now()
+
+	var bytes int64
+	var transferErr error
+
+	if isUpload {
+		// Upload: source is local, dest is remote
+		bytes, transferErr = sftpClient.Upload(source, dest)
+	} else {
+		// Download: source is remote, dest is local
+		bytes, transferErr = sftpClient.Download(source, dest)
+	}
+
+	duration := time.Since(start).Milliseconds()
+
+	if transferErr != nil {
+		return &protocol.SCPResult{
+			Success:  false,
+			Message:  transferErr.Error(),
+			Bytes:    bytes,
+			Duration: duration,
+		}, nil
+	}
+
+	return &protocol.SCPResult{
+		Success:  true,
+		Message:  fmt.Sprintf("Transferred %d bytes in %dms", bytes, duration),
+		Bytes:    bytes,
+		Duration: duration,
+	}, nil
+}
+
+// SFTPList lists files in a remote directory
+func (m *Manager) SFTPList(sessionID, path string) ([]string, error) {
+	m.mu.RLock()
+	var ms *ManagedSession
+	if sessionID != "" {
+		ms = m.sessions[sessionID]
+	} else if m.defaultID != "" {
+		ms = m.sessions[m.defaultID]
+	}
+	m.mu.RUnlock()
+
+	if ms == nil {
+		return nil, fmt.Errorf("session not found")
+	}
+
+	ms.mu.RLock()
+	sshClient := ms.SSHClient
+	ms.mu.RUnlock()
+
+	if sshClient == nil {
+		return nil, fmt.Errorf("session not connected")
+	}
+
+	sftpClient, err := sshClient.NewSFTPClient()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create SFTP client: %w", err)
+	}
+	defer sftpClient.Close()
+
+	return sftpClient.List(path)
+}
+
+// SFTPMkdir creates a remote directory
+func (m *Manager) SFTPMkdir(sessionID, path string) error {
+	m.mu.RLock()
+	var ms *ManagedSession
+	if sessionID != "" {
+		ms = m.sessions[sessionID]
+	} else if m.defaultID != "" {
+		ms = m.sessions[m.defaultID]
+	}
+	m.mu.RUnlock()
+
+	if ms == nil {
+		return fmt.Errorf("session not found")
+	}
+
+	ms.mu.RLock()
+	sshClient := ms.SSHClient
+	ms.mu.RUnlock()
+
+	if sshClient == nil {
+		return fmt.Errorf("session not connected")
+	}
+
+	sftpClient, err := sshClient.NewSFTPClient()
+	if err != nil {
+		return fmt.Errorf("failed to create SFTP client: %w", err)
+	}
+	defer sftpClient.Close()
+
+	return sftpClient.Mkdir(path)
+}
+
+// SFTPRemove removes a remote file
+func (m *Manager) SFTPRemove(sessionID, path string) error {
+	m.mu.RLock()
+	var ms *ManagedSession
+	if sessionID != "" {
+		ms = m.sessions[sessionID]
+	} else if m.defaultID != "" {
+		ms = m.sessions[m.defaultID]
+	}
+	m.mu.RUnlock()
+
+	if ms == nil {
+		return fmt.Errorf("session not found")
+	}
+
+	ms.mu.RLock()
+	sshClient := ms.SSHClient
+	ms.mu.RUnlock()
+
+	if sshClient == nil {
+		return fmt.Errorf("session not connected")
+	}
+
+	sftpClient, err := sshClient.NewSFTPClient()
+	if err != nil {
+		return fmt.Errorf("failed to create SFTP client: %w", err)
+	}
+	defer sftpClient.Close()
+
+	return sftpClient.Remove(path)
+}
+
 // monitorReconnect monitors connection and auto-reconnects
 func (m *Manager) monitorReconnect(ms *ManagedSession) {
 	ticker := time.NewTicker(5 * time.Second)

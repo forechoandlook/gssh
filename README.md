@@ -10,6 +10,7 @@ gssh 是一个供 Agent 使用的 SSH Session 管理工具。通过 Go 语言实
 - 断线自动重连
 - 支持密码认证和 SSH 密钥认证
 - 被连接机器零配置（普通 SSH 即可）
+- SFTP 文件传输支持（上传/下载）
 
 ## 安装
 
@@ -124,6 +125,25 @@ gssh exec -s <session_id> "pwd"
 gssh forward -l 8080 -r 80
 ```
 
+### 文件传输（SFTP/SCP）
+
+```bash
+# 上传文件（本地 -> 远程）
+gssh scp -put /path/to/local/file.txt /path/to/remote/file.txt
+
+# 下载文件（远程 -> 本地）
+gssh scp -get /path/to/remote/file.txt /path/to/local/file.txt
+
+# 列出远程目录
+gssh sftp -c ls -p /path/to/remote/dir
+
+# 创建远程目录
+gssh sftp -c mkdir -p /path/to/remote/newdir
+
+# 删除远程文件
+gssh sftp -c rm -p /path/to/remote/file.txt
+```
+
 ### Session 管理
 
 ```bash
@@ -154,6 +174,10 @@ gssh reconnect -s <session_id>
 | `-l local` | 本地端口 |
 | `-r remote` | 远程端口 |
 | `-R` | 远程端口转发 |
+| `-put` | 上传模式（本地 -> 远程） |
+| `-get` | 下载模式（远程 -> 本地） |
+| `-c command` | SFTP 命令（ls/mkdir/rm） |
+| `-p path` | SFTP 路径 |
 
 ## 开发
 

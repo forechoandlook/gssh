@@ -89,6 +89,34 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 		}
 		err = h.manager.CloseForward(params.ForwardID)
 
+	case "scp":
+		var params protocol.SCPParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return h.errorResponse(req.ID, -32602, "Invalid params")
+		}
+		result, err = h.manager.SCP(params.SessionID, params.Source, params.Dest, params.IsUpload)
+
+	case "sftp_list":
+		var params protocol.SFTPParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return h.errorResponse(req.ID, -32602, "Invalid params")
+		}
+		result, err = h.manager.SFTPList(params.SessionID, params.Path)
+
+	case "sftp_mkdir":
+		var params protocol.SFTPParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return h.errorResponse(req.ID, -32602, "Invalid params")
+		}
+		err = h.manager.SFTPMkdir(params.SessionID, params.Path)
+
+	case "sftp_remove":
+		var params protocol.SFTPParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return h.errorResponse(req.ID, -32602, "Invalid params")
+		}
+		err = h.manager.SFTPRemove(params.SessionID, params.Path)
+
 	default:
 		return h.errorResponse(req.ID, -32601, fmt.Sprintf("Method not found: %s", req.Method))
 	}
