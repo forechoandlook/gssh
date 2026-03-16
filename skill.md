@@ -15,8 +15,8 @@ go build -o bin/gssh cmd/gssh/main.go
 ### 2. 基本使用
 
 ```bash
-# 连接 SSH
-gssh connect -u admin1 -h 192.168.1.100 -P 1234
+# 连接 SSH（交互式输入密码，更安全）
+gssh connect -u admin1 -h 192.168.1.100 --ask-pass
 
 # 执行命令
 gssh exec "ls -la"
@@ -44,29 +44,44 @@ gssh list
 | `forward` | 端口转发 |
 | `forwards` | 列出转发 |
 | `forward-close` | 关闭转发 |
+| `scp` | 文件传输（上/下载） |
+| `sftp` | SFTP 操作（ls/mkdir/rm） |
 
-## 典型工作流
+## 认证方式
+
+### 1. 交互式密码输入（推荐）
 
 ```bash
-# 1. 连接远程主机
-gssh connect -u admin -h 192.168.1.100 -P password
+# SSH 密码 - 交互式输入，不回显
+gssh connect -u admin -h 192.168.1.100 --ask-pass
 
-# 2. 执行命令（使用默认 session）
-gssh exec "pwd"
-gssh exec "uname -a"
-
-# 3. 断开连接
-gssh disconnect
-
-# 4. 重连
-gssh reconnect -s <session-id>
+# 端口默认 22
+gssh connect -u admin -h 192.168.1.100 -p 22 --ask-pass
 ```
 
-## SSH 密钥认证
+### 2. 命令行密码（不推荐）
+
+```bash
+gssh connect -u admin -h 192.168.1.100 -P mypassword
+```
+
+### 3. SSH 密钥认证（推荐）
 
 ```bash
 # 使用密钥连接
 gssh connect -u admin -h 192.168.1.100 -i ~/.ssh/id_rsa
+```
+
+## sudo 命令
+
+当需要 root 权限时，使用 `-S` 或 `--ask-sudo-pass`：
+
+```bash
+# 交互式输入 sudo 密码（推荐）
+gssh exec --ask-sudo-pass "sudo apt update"
+
+# 命令行提供 sudo 密码
+gssh exec -S your_sudo_password "sudo systemctl restart nginx"
 ```
 
 ## 端口转发
@@ -74,6 +89,72 @@ gssh connect -u admin -h 192.168.1.100 -i ~/.ssh/id_rsa
 ```bash
 # 本地转发：localhost:8080 -> remote:80
 gssh forward -l 8080 -r 80
+
+# 远程转发：remote:9000 -> localhost:3000
+gssh forward -R -l 9000 -r 3000
+```
+
+## 文件传输（SFTP/SCP）
+
+### 上传文件（本地 -> 远程）
+
+```bash
+gssh scp -put /path/to/local/file.txt /path/to/remote/file.txt
+```
+
+### 下载文件（远程 -> 本地）
+
+```bash
+gssh scp -get /path/to/remote/file.txt /path/to/local/file.txt
+```
+
+### SFTP 操作
+
+```bash
+# 列出远程目录
+gssh sftp -c ls -p /home/user
+
+# 创建远程目录
+gssh sftp -c mkdir -p /home/user/newdir
+
+# 删除远程文件
+gssh sftp -c rm -p /home/user/file.txt
+```
+
+## 典型工作流
+
+```bash
+# 1. 连接远程主机（交互式输入密码）
+gssh connect -u admin -h 192.168.1.100 --ask-pass
+
+# 2. 执行命令（使用默认 session）
+gssh exec "pwd"
+gssh exec "uname -a"
+
+# 3. 执行需要 sudo 的命令
+gssh exec --ask-sudo-pass "sudo apt update"
+
+# 4. 上传文件
+gssh scp -put ./config.yaml /tmp/config.yaml
+
+# 5. 断开连接
+gssh disconnect
+```
+
+## Session 管理
+
+```bash
+# 列出所有 session
+gssh list
+
+# 切换默认 session
+gssh use <session_id>
+
+# 重连指定 session
+gssh reconnect -s <session_id>
+
+# 断开指定 session
+gssh disconnect -s <session_id>
 ```
 
 ## 服务管理
@@ -89,8 +170,30 @@ brew services stop gssh
 brew services list
 ```
 
+## 命令行选项汇总
+
+| 选项 | 说明 |
+|------|------|
+| `-socket path` | Unix socket 路径 |
+| `-s session_id` | 指定 session |
+| `-u user` | 用户名 |
+| `-h host` | 主机地址 |
+| `-p port` | SSH 端口（默认 22） |
+| `-P password` | SSH 密码 |
+| `-i key_path` | SSH 密钥路径 |
+| `-l local` | 本地端口 |
+| `-r remote` | 远程端口 |
+| `-R` | 远程端口转发 |
+| `-put` | 上传模式 |
+| `-get` | 下载模式 |
+| `-c command` | SFTP 命令 |
+| `-S password` | sudo 密码 |
+| `--ask-pass` | 交互式输入 SSH 密码 |
+| `--ask-sudo-pass` | 交互式输入 sudo 密码 |
+
 ## 注意事项
 
 - Agent 使用场景：无状态，每次请求独立完成
-- sudo 命令：需要配置 passwordless sudo 或使用密钥认证
+- 优先使用 `--ask-pass` 交互式输入密码，更安全
 - Session 状态由 daemon 维护，CLI 只负责发送请求
+- SFTP 传输使用 SSH 协议，不需要远程机器安装额外工具
