@@ -65,7 +65,6 @@ func needsShell(cmd string) bool {
 
 	// Check for redirection
 	if strings.ContainsAny(cmd, "><") {
-		// Make sure it's not in a string context
 		if strings.Contains(cmd, ">") || strings.Contains(cmd, "<") {
 			return true
 		}
@@ -150,6 +149,11 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 
 // Disconnect closes a session
 func (m *Manager) Disconnect(sessionID string) error {
+	// Use default session if not specified
+	if sessionID == "" {
+		sessionID = m.defaultID
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -174,6 +178,11 @@ func (m *Manager) Disconnect(sessionID string) error {
 
 // Reconnect reconnects a session
 func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
+	// Use default session if not specified
+	if sessionID == "" {
+		sessionID = m.defaultID
+	}
+
 	m.mu.Lock()
 	ms, ok := m.sessions[sessionID]
 	m.mu.Unlock()
@@ -246,7 +255,8 @@ func (m *Manager) Exec(sessionID, command string) (*protocol.ExecResult, error) 
 	// 检测是否需要通过 shell 执行
 	fullCmd := command
 	if needsShell(command) {
-		fullCmd = fmt.Sprintf("/bin/zsh -c %q", command)
+		// 使用 /bin/sh 更通用
+		fullCmd = fmt.Sprintf("/bin/sh -c %q", command)
 	}
 
 	output, err := session.CombinedOutput(fullCmd)

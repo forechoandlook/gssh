@@ -1,6 +1,6 @@
 {
   "name": "gssh-agent",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "description": "SSH Session Manager for Agents - Stateless SSH client with SFTP support",
   "bin": {
     "gssh": "./bin/gssh",
