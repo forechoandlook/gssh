@@ -1,10 +1,10 @@
 {
   "name": "gssh-agent",
-  "version": "1.0.0",
-  "description": "SSH Session Manager for Agents",
+  "version": "1.0.1",
+  "description": "SSH Session Manager for Agents - Stateless SSH client with SFTP support",
   "bin": {
-    "gssh": "bin/gssh",
-    "gssh-daemon": "bin/gssh-daemon"
+    "gssh": "./bin/gssh",
+    "gssh-daemon": "./bin/gssh-daemon"
   },
   "repository": {
     "type": "git",
@@ -12,14 +12,29 @@
   },
   "keywords": [
     "ssh",
+    "sftp",
+    "scp",
     "agent",
     "session-manager",
-    "port-forwarding"
+    "port-forwarding",
+    "remote-execution"
   ],
   "author": "",
   "license": "MIT",
   "bugs": {
     "url": "https://github.com/forechoandlook/gssh/issues"
   },
-  "homepage": "https://github.com/forechoandlook/gssh#readme"
+  "homepage": "https://github.com/forechoandlook/gssh#readme",
+  "preferGlobal": true,
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=14.0.0"
+  }
 }

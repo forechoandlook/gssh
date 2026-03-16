@@ -103,7 +103,7 @@ func Connect(user, host string, port int, password, keyPath string) (*SSHClient,
 	return NewSSHClient(user, host, port, authMethods...)
 }
 
-// Exec executes a command on the remote host
+// Exec executes a command on the remote host using an interactive login shell
 func (c *SSHClient) Exec(cmd string) (string, string, int, error) {
 	session, err := c.Client.NewSession()
 	if err != nil {
@@ -111,7 +111,29 @@ func (c *SSHClient) Exec(cmd string) (string, string, int, error) {
 	}
 	defer session.Close()
 
-	output, err := session.CombinedOutput(cmd)
+	// Get terminal info for PTY
+	// Use default term if not available
+	termEnv := os.Getenv("TERM")
+	if termEnv == "" {
+		termEnv = "xterm-256color"
+	}
+
+	// Request PTY for interactive shell
+	termWidth := 80
+	termHeight := 24
+	if err := session.RequestPty(termEnv, termWidth, termHeight, ssh.TerminalModes{
+		ssh.ECHO:          1,
+		ssh.TTY_OP_ISPEED: 14400,
+		ssh.TTY_OP_OSPEED: 14400,
+	}); err != nil {
+		return "", "", 0, fmt.Errorf("failed to request PTY: %w", err)
+	}
+
+	// Execute command using login shell to load user config files (.zprofile, .bash_profile, etc.)
+	// Using -l for login shell, -c to execute command
+	fullCmd := fmt.Sprintf("/bin/zsh -l -c %q", cmd)
+
+	output, err := session.CombinedOutput(fullCmd)
 	if err != nil {
 		exitErr, ok := err.(*ssh.ExitError)
 		if ok {
