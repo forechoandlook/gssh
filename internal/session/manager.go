@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,54 @@ func NewManager() *Manager {
 		sessions: make(map[string]*ManagedSession),
 		forwards: make(map[string]*portforward.Forwarder),
 	}
+}
+
+// needsShell returns true if the command needs to be executed through a shell
+func needsShell(cmd string) bool {
+	// Check for heredoc
+	if strings.Contains(cmd, "<<") {
+		return true
+	}
+
+	// Check for newlines (multi-line commands)
+	if strings.Contains(cmd, "\n") {
+		return true
+	}
+
+	// Check for pipe
+	if strings.Contains(cmd, " | ") {
+		return true
+	}
+
+	// Check for redirection
+	if strings.ContainsAny(cmd, "><") {
+		// Make sure it's not in a string context
+		if strings.Contains(cmd, ">") || strings.Contains(cmd, "<") {
+			return true
+		}
+	}
+
+	// Check for logical operators
+	if strings.Contains(cmd, " && ") || strings.Contains(cmd, " || ") {
+		return true
+	}
+
+	// Check for background execution
+	if strings.HasSuffix(strings.TrimSpace(cmd), "&") {
+		return true
+	}
+
+	// Check for command substitution
+	if strings.Contains(cmd, "$(") || strings.Contains(cmd, "`") {
+		return true
+	}
+
+	// Check for environment variables (but not $$ which is PID)
+	if strings.Contains(cmd, "${") || (strings.Contains(cmd, "$") && !strings.Contains(cmd, "$$")) {
+		return true
+	}
+
+	return false
 }
 
 // Connect creates a new SSH session
@@ -194,9 +243,11 @@ func (m *Manager) Exec(sessionID, command string) (*protocol.ExecResult, error) 
 	}
 	defer session.Close()
 
-	// 直接执行命令，不通过 shell
-	
+	// 检测是否需要通过 shell 执行
 	fullCmd := command
+	if needsShell(command) {
+		fullCmd = fmt.Sprintf("/bin/zsh -c %q", command)
+	}
 
 	output, err := session.CombinedOutput(fullCmd)
 	if err != nil {
