@@ -24,16 +24,13 @@
     "url": "https://github.com/forechoandlook/gssh/issues"
   },
   "homepage": "https://github.com/forechoandlook/gssh#readme",
-  "preferGlobal": true,
   "os": [
     "darwin",
-    "linux"
+    "linux",
+    "win32"
   ],
   "cpu": [
     "x64",
     "arm64"
-  ],
-  "engines": {
-    "node": ">=14.0.0"
-  }
+  ]
 }
