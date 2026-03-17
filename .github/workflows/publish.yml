@@ -10,6 +10,9 @@ jobs:
   publish-npm:
     if: "contains(github.event.head_commit.message, 'publish')"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
