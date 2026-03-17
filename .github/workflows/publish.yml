@@ -51,7 +51,7 @@ jobs:
           cat .npmrc
 
       - name: Publish to npm
-        run: npm publish --access public
+        run: npm publish --access public --scope=zzzyw
 
   # GitHub Releases 发布
   publish-github:
