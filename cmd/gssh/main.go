@@ -309,6 +309,7 @@ func handleExec(args []string, socketPath string) error {
 	fs.SetOutput(os.Stderr)
 
 	sessionID := fs.String("s", "", "Session ID")
+	timeout := fs.Int("t", 0, "Timeout in seconds (0 = no timeout)")
 	sudoPassword := fs.String("S", "", "sudo password")
 	askSudoPassword := fs.Bool("ask-sudo-pass", false, "Interactively ask for sudo password")
 
@@ -334,6 +335,7 @@ func handleExec(args []string, socketPath string) error {
 	params := protocol.ExecParams{
 		SessionID: *sessionID,
 		Command:   command,
+		Timeout:   *timeout,
 	}
 
 	result, err := sendRequest(socketPath, "exec", params)

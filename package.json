@@ -1,10 +1,9 @@
 {
   "name": "gssh-agent",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "SSH Session Manager for Agents - Stateless SSH client with SFTP support",
   "bin": {
-    "gssh": "./bin/gssh",
-    "gssh-daemon": "./bin/gssh-daemon"
+    "gssh": "./bin/gssh"
   },
   "repository": {
     "type": "git",
