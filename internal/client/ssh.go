@@ -169,8 +169,56 @@ func (c *SSHClient) NewSFTPClient() (*SFTPClient, error) {
 	return &SFTPClient{Client: sftpClient}, nil
 }
 
-// Upload uploads a local file to remote
+// Upload uploads a local file or directory to remote
 func (s *SFTPClient) Upload(localPath, remotePath string) (int64, error) {
+	localInfo, err := os.Stat(localPath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to stat local path: %w", err)
+	}
+
+	if !localInfo.IsDir() {
+		return s.uploadFile(localPath, remotePath)
+	}
+
+	var totalWritten int64
+	err = filepath.Walk(localPath, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+
+		relPath, err := filepath.Rel(localPath, path)
+		if err != nil {
+			return err
+		}
+
+		targetPath := filepath.ToSlash(filepath.Join(remotePath, relPath))
+
+		if info.IsDir() {
+			s.Client.MkdirAll(targetPath)
+			return nil
+		}
+
+		// Sync logic
+		remoteInfo, err := s.Client.Stat(targetPath)
+		if err == nil && remoteInfo.Size() == info.Size() && remoteInfo.ModTime().Unix() == info.ModTime().Unix() {
+			return nil
+		}
+
+		written, err := s.uploadFile(path, targetPath)
+		if err != nil {
+			return err
+		}
+
+		totalWritten += written
+		s.Client.Chtimes(targetPath, info.ModTime(), info.ModTime())
+
+		return nil
+	})
+
+	return totalWritten, err
+}
+
+func (s *SFTPClient) uploadFile(localPath, remotePath string) (int64, error) {
 	localFile, err := os.Open(localPath)
 	if err != nil {
 		return 0, fmt.Errorf("failed to open local file: %w", err)
@@ -199,8 +247,58 @@ func (s *SFTPClient) Upload(localPath, remotePath string) (int64, error) {
 	return written, nil
 }
 
-// Download downloads a remote file to local
+// Download downloads a remote file or directory to local
 func (s *SFTPClient) Download(remotePath, localPath string) (int64, error) {
+	remoteInfo, err := s.Client.Stat(remotePath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to stat remote path: %w", err)
+	}
+
+	if !remoteInfo.IsDir() {
+		return s.downloadFile(remotePath, localPath)
+	}
+
+	var totalWritten int64
+	walker := s.Client.Walk(remotePath)
+	for walker.Step() {
+		if walker.Err() != nil {
+			return totalWritten, walker.Err()
+		}
+
+		path := walker.Path()
+		info := walker.Stat()
+
+		relPath, err := filepath.Rel(remotePath, path)
+		if err != nil {
+			return totalWritten, err
+		}
+
+		targetPath := filepath.Join(localPath, relPath)
+
+		if info.IsDir() {
+			os.MkdirAll(targetPath, info.Mode())
+			continue
+		}
+
+		// Sync logic
+		localInfo, err := os.Stat(targetPath)
+		if err == nil && localInfo.Size() == info.Size() && localInfo.ModTime().Unix() == info.ModTime().Unix() {
+			continue
+		}
+
+		written, err := s.downloadFile(path, targetPath)
+		if err != nil {
+			return totalWritten, err
+		}
+
+		totalWritten += written
+		os.Chtimes(targetPath, info.ModTime(), info.ModTime())
+	}
+
+	return totalWritten, nil
+}
+
+func (s *SFTPClient) downloadFile(remotePath, localPath string) (int64, error) {
 	remoteFile, err := s.Client.Open(remotePath)
 	if err != nil {
 		return 0, fmt.Errorf("failed to open remote file: %w", err)

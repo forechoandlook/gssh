@@ -121,7 +121,7 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 		return nil, err
 	}
 
-	id := uuid.New().String()
+	id := uuid.New().String()[:8]
 	ms := &ManagedSession{
 		ID:        id,
 		Host:      host,
@@ -346,7 +346,7 @@ func (m *Manager) AddForward(sessionID, forwardType string, localPort, remotePor
 		return nil, err
 	}
 
-	id := uuid.New().String()
+	id := uuid.New().String()[:8]
 	forwarder.ID = id
 
 	m.forwardMu.Lock()

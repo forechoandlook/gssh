@@ -73,7 +73,7 @@ func main() {
 		err = handleForwards(socketPath)
 	case "forward-close":
 		err = handleForwardClose(subArgs, socketPath)
-	case "scp":
+	case "scp", "sync":
 		err = handleSCP(subArgs, socketPath)
 	case "sftp":
 		err = handleSFTP(subArgs, socketPath)
@@ -623,6 +623,8 @@ Usage:
   gssh forward-close <forward_id>
   gssh scp [-s session_id] -put <local> <remote>
   gssh scp [-s session_id] -get <remote> <local>
+  gssh sync [-s session_id] -put <local> <remote>
+  gssh sync [-s session_id] -get <remote> <local>
   gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
   gssh -v, --version
 
@@ -652,6 +654,7 @@ Examples:
   gssh reconnect 549b6eff-f62c-4dae-a7e9-298815233cf4
   gssh forward -l 8080 -r 80
   gssh scp -put local.txt /home/user/remote.txt
+  gssh sync -put local_dir /home/user/remote_dir
 `, version)
 }
 
