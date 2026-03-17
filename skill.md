@@ -9,6 +9,7 @@ triggers:
   - ssh 管理
   - sftp
   - scp 文件传输
+  - sync 文件夹同步
 ---
 
 ## 连接认证
@@ -27,7 +28,7 @@ gssh connect -u user -h host -i ~/.ssh/id_rsa
 |------|------|
 | `connect` | 建立 SSH 连接 |
 | `exec` | 执行命令 |
-| `scp` | 文件传输 |
+| `scp` / `sync` | 文件传输与同步 |
 | `sftp` | SFTP 操作 |
 | `forward` | 端口转发 |
 | `list` | 列出 session |
@@ -43,14 +44,16 @@ gssh exec "ls -la"
 gssh exec -S password "sudo systemctl restart nginx"
 ```
 
-## 文件传输
+## 文件传输与同步
 
 ```bash
-# 上传本地 -> 远程
+# 上传本地文件/文件夹 -> 远程
 gssh scp -put local.txt /remote/path/
+gssh sync -put local_dir /remote/path/
 
-# 下载远程 -> 本地
+# 下载远程文件/文件夹 -> 本地
 gssh scp -get /remote/file.txt ./
+gssh sync -get /remote/dir ./
 
 # SFTP 目录操作
 gssh sftp -c ls -p /home/user

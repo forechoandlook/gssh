@@ -125,14 +125,16 @@ gssh exec -s <session_id> "pwd"
 gssh forward -l 8080 -r 80
 ```
 
-### 文件传输（SFTP/SCP）
+### 文件传输与同步（SFTP/SCP/SYNC）
 
 ```bash
-# 上传文件（本地 -> 远程）
+# 上传文件或文件夹（本地 -> 远程）
 gssh scp -put /path/to/local/file.txt /path/to/remote/file.txt
+gssh sync -put /path/to/local/dir /path/to/remote/dir
 
-# 下载文件（远程 -> 本地）
+# 下载文件或文件夹（远程 -> 本地）
 gssh scp -get /path/to/remote/file.txt /path/to/local/file.txt
+gssh sync -get /path/to/remote/dir /path/to/local/dir
 
 # 列出远程目录
 gssh sftp -c ls -p /path/to/remote/dir
