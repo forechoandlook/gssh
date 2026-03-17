@@ -224,7 +224,7 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 }
 
 // Exec executes a command on a session
-func (m *Manager) Exec(sessionID, command string) (*protocol.ExecResult, error) {
+func (m *Manager) Exec(sessionID, command string, timeout int) (*protocol.ExecResult, error) {
 	m.mu.RLock()
 	var ms *ManagedSession
 	if sessionID != "" {
@@ -259,9 +259,34 @@ func (m *Manager) Exec(sessionID, command string) (*protocol.ExecResult, error) 
 		fullCmd = fmt.Sprintf("/bin/sh -c %q", command)
 	}
 
-	output, err := session.CombinedOutput(fullCmd)
+	// 执行命令，支持超时
+	var output []byte
+	var exitErr *ssh.ExitError
+	var ok bool
+
+	if timeout > 0 {
+		done := make(chan struct{})
+		go func() {
+			output, err = session.CombinedOutput(fullCmd)
+			close(done)
+		}()
+		select {
+		case <-done:
+			// 命令执行完成
+		case <-time.After(time.Duration(timeout) * time.Second):
+			session.Signal(ssh.SIGKILL)
+			return &protocol.ExecResult{
+				Stdout:   string(output),
+				Stderr:   "",
+				ExitCode: -1,
+			}, fmt.Errorf("command timed out after %d seconds", timeout)
+		}
+	} else {
+		output, err = session.CombinedOutput(fullCmd)
+	}
+
 	if err != nil {
-		exitErr, ok := err.(*ssh.ExitError)
+		exitErr, ok = err.(*ssh.ExitError)
 		if ok {
 			ms.LastCmd = command
 			return &protocol.ExecResult{

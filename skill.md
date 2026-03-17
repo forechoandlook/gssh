@@ -41,7 +41,13 @@ gssh exec "ls -la"
 
 # sudo 命令
 gssh exec -S password "sudo systemctl restart nginx"
+
+# 后台运行（推荐格式）
+gssh exec "nohup python3 app.py > /dev/null 2>&1 &"
+gssh exec "python3 app.py &"
 ```
+
+**后台运行说明**：推荐使用 `nohup command > /dev/null 2>&1 &` 格式，可确保命令立即返回且不阻塞。
 
 ## 文件传输
 
