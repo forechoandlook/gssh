@@ -117,14 +117,24 @@ func (f *Forwarder) handleLocalConnection(localConn net.Conn) {
 	// Use 127.0.0.1 instead of localhost to avoid IPv6 issues
 	remoteAddr := fmt.Sprintf("127.0.0.1:%d", f.RemotePort)
 
-	remoteConn, err := net.DialTimeout("tcp", remoteAddr, 5*time.Second)
+	// Dial the remote endpoint *through* the SSH tunnel
+	f.mu.RLock()
+	client := f.sshClient
+	f.mu.RUnlock()
+
+	if client == nil {
+		log.Printf("[portforward] SSH client is nil, cannot connect to remote %s", remoteAddr)
+		return
+	}
+
+	remoteConn, err := client.Dial("tcp", remoteAddr)
 	if err != nil {
-		log.Printf("[portforward] Failed to connect to remote %s: %v", remoteAddr, err)
+		log.Printf("[portforward] Failed to connect to remote %s via SSH: %v", remoteAddr, err)
 		return
 	}
 	defer remoteConn.Close()
 
-	log.Printf("[portforward] Tunnel established to remote %s", remoteAddr)
+	log.Printf("[portforward] Tunnel established to remote %s via SSH", remoteAddr)
 
 	// Bidirectional copy
 	done := make(chan struct{})
@@ -146,38 +156,28 @@ func (f *Forwarder) startRemoteForward() {
 	go func() {
 		defer f.wg.Done()
 
-		// Request the SSH server to listen on remote:remotePort and forward connections to us
-		addr := fmt.Sprintf(":%d", f.RemotePort)
-		payload := ssh.Marshal(struct {
-			Addr string
-			Port uint32
-		}{Addr: addr, Port: uint32(f.RemotePort)})
+		f.mu.RLock()
+		client := f.sshClient
+		f.mu.RUnlock()
 
-		// Use timeout for the request
-		type result struct {
-			ok  bool
-			err error
-		}
-		resultCh := make(chan result, 1)
-		go func() {
-			ok, _, err := f.sshClient.SendRequest("tcpip-forward", true, payload)
-			resultCh <- result{ok: ok, err: err}
-		}()
-
-		select {
-		case r := <-resultCh:
-			if r.err != nil {
-				log.Printf("[portforward] Failed to send tcpip-forward request: %v", r.err)
-				return
-			}
-			if !r.ok {
-				log.Printf("[portforward] SSH server rejected tcpip-forward request for port %d", f.RemotePort)
-				return
-			}
-		case <-time.After(5 * time.Second):
-			log.Printf("[portforward] tcpip-forward request timed out")
+		if client == nil {
+			log.Printf("[portforward] SSH client is nil, cannot start remote forward")
 			return
 		}
+
+		// Request the SSH server to listen on remote:remotePort and forward connections to us
+		remoteAddr := fmt.Sprintf("0.0.0.0:%d", f.RemotePort)
+
+		// Note: The ssh.Client.Listen internally sends the tcpip-forward request
+		listener, err := client.Listen("tcp", remoteAddr)
+		if err != nil {
+			log.Printf("[portforward] Failed to listen on remote port %d via SSH: %v", f.RemotePort, err)
+			return
+		}
+
+		f.mu.Lock()
+		f.listener = listener
+		f.mu.Unlock()
 
 		log.Printf("[portforward] Remote forward: SSH server listening on port %d", f.RemotePort)
 
@@ -190,8 +190,8 @@ func (f *Forwarder) startRemoteForward() {
 			}
 			f.mu.RUnlock()
 
-			// Wait for a forwarded connection with timeout
-			ch, reqs, err := f.sshClient.OpenChannel("forwarded-tcpip", nil)
+			// Wait for a forwarded connection
+			remoteConn, err := listener.Accept()
 			if err != nil {
 				f.mu.RLock()
 				closed := f.closed
@@ -199,21 +199,18 @@ func (f *Forwarder) startRemoteForward() {
 				if closed {
 					return
 				}
-				// Log and continue - don't block
 				log.Printf("[portforward] Error accepting forwarded connection: %v", err)
-				time.Sleep(1 * time.Second)
-				continue
+				return // Listener is broken or closed
 			}
 
-			// Discard any requests
-			go ssh.DiscardRequests(reqs)
+			log.Printf("[portforward] Accepted remote connection from %v", remoteConn.RemoteAddr())
 
-			// Connect to local port
+			// Connect to local port to forward the traffic
 			localAddr := fmt.Sprintf("127.0.0.1:%d", f.LocalPort)
 			localConn, err := net.DialTimeout("tcp", localAddr, 5*time.Second)
 			if err != nil {
 				log.Printf("[portforward] Failed to connect to local port %d: %v", f.LocalPort, err)
-				ch.Close()
+				remoteConn.Close()
 				continue
 			}
 
@@ -225,12 +222,20 @@ func (f *Forwarder) startRemoteForward() {
 
 			// Bidirectional copy
 			go func() {
-				io.Copy(ch, localConn)
-				ch.Close()
-				localConn.Close()
-			}()
-			go func() {
-				io.Copy(localConn, ch)
+				defer func() {
+					remoteConn.Close()
+					localConn.Close()
+					f.mu.Lock()
+					delete(f.conns, localConn)
+					f.mu.Unlock()
+				}()
+				done := make(chan struct{})
+				go func() {
+					io.Copy(remoteConn, localConn)
+					close(done)
+				}()
+				io.Copy(localConn, remoteConn)
+				<-done
 			}()
 		}
 	}()
@@ -244,7 +249,6 @@ func (f *Forwarder) Close() {
 		return
 	}
 	f.closed = true
-	f.mu.Unlock()
 
 	if f.listener != nil {
 		f.listener.Close()
@@ -253,6 +257,7 @@ func (f *Forwarder) Close() {
 	for conn := range f.conns {
 		conn.Close()
 	}
+	f.mu.Unlock()
 
 	f.wg.Wait()
 }
@@ -262,8 +267,6 @@ func (f *Forwarder) Restart(sshClient *ssh.Client) {
 	f.mu.Lock()
 	f.sshClient = sshClient
 	f.closed = false
-	f.conns = make(map[net.Conn]bool)
-	f.mu.Unlock()
 
 	if f.listener != nil {
 		f.listener.Close()
@@ -273,11 +276,21 @@ func (f *Forwarder) Restart(sshClient *ssh.Client) {
 		// Create new listener
 		addr := fmt.Sprintf("localhost:%d", f.LocalPort)
 		listener, err := net.Listen("tcp", addr)
-		if err != nil {
-			return
+		if err == nil {
+			f.listener = listener
+		} else {
+			f.listener = nil
+			log.Printf("[portforward] Failed to recreate listener on %s: %v", addr, err)
 		}
-		f.listener = listener
+	} else {
+		f.listener = nil // Will be re-initialized in startRemoteForward
 	}
+
+	for conn := range f.conns {
+		conn.Close()
+	}
+	f.conns = make(map[net.Conn]bool)
+	f.mu.Unlock()
 
 	f.Start()
 }

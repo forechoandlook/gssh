@@ -96,53 +96,65 @@ func needsShell(cmd string) bool {
 // Connect creates a new SSH session
 func (m *Manager) Connect(user, host string, port int, password, keyPath string) (*protocol.Session, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	// Check if session already exists
 	for _, s := range m.sessions {
 		if s.Host == host && s.User == user && s.Port == port {
-				s.mu.RLock()
-				status := s.Status
-				s.mu.RUnlock()
+			s.mu.RLock()
+			status := s.Status
+			s.mu.RUnlock()
 
-				if status == "connected" {
-				return toProtocolSession(s), fmt.Errorf("session already exists")
+			if status == "connected" || status == "connecting" || status == "reconnecting" {
+				m.defaultID = s.ID
+				m.mu.Unlock()
+				return toProtocolSession(s), nil
 			}
 
-				// Release manager lock before connecting to avoid blocking other sessions
-				// We can't actually do this cleanly here without refactoring the whole Connect method.
-				// For now, at least lock the session object to prevent data races.
+			// Mark as connecting to prevent concurrent connect attempts
+			s.mu.Lock()
+			s.Status = "connecting"
+			s.mu.Unlock()
+
+			// Switch default session
+			m.defaultID = s.ID
+
+			m.mu.Unlock()
+
+			// Perform network connect outside of Manager lock
 			sshClient, err := client.Connect(user, host, port, password, keyPath)
 			if err != nil {
+				s.mu.Lock()
+				s.Status = "disconnected"
+				s.mu.Unlock()
 				return nil, err
 			}
 
-				s.mu.Lock()
+			s.mu.Lock()
+			// Check if a disconnect was requested while we were connecting
+			if s.Status != "connecting" {
+				s.mu.Unlock()
+				sshClient.Close()
+				return nil, fmt.Errorf("session was disconnected while connecting")
+			}
 			s.SSHClient = sshClient
 			s.Status = "connected"
-				s.mu.Unlock()
+			s.mu.Unlock()
 
 			return toProtocolSession(s), nil
 		}
 	}
 
-	// Create new session
-	sshClient, err := client.Connect(user, host, port, password, keyPath)
-	if err != nil {
-		return nil, err
-	}
-
+	// Create new session placeholder
 	id := uuid.New().String()[:8]
 	ms := &ManagedSession{
-		ID:        id,
-		Host:      host,
-		User:      user,
-		Port:      port,
-		Status:    "connected",
-		Password:  password,
-		KeyPath:   keyPath,
-		SSHClient: sshClient,
-		Forwards:  make(map[string]*portforward.Forwarder),
+		ID:       id,
+		Host:     host,
+		User:     user,
+		Port:     port,
+		Status:   "connecting",
+		Password: password,
+		KeyPath:  keyPath,
+		Forwards: make(map[string]*portforward.Forwarder),
 	}
 
 	m.sessions[id] = ms
@@ -151,6 +163,31 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 	if m.defaultID == "" {
 		m.defaultID = id
 	}
+	m.mu.Unlock()
+
+	// Perform network connect outside of Manager lock
+	sshClient, err := client.Connect(user, host, port, password, keyPath)
+	if err != nil {
+		// Clean up the placeholder since initialization failed completely
+		m.mu.Lock()
+		delete(m.sessions, id)
+		if m.defaultID == id {
+			m.defaultID = ""
+		}
+		m.mu.Unlock()
+		return nil, err
+	}
+
+	ms.mu.Lock()
+	// Check if a disconnect was requested while we were connecting
+	if ms.Status != "connecting" {
+		ms.mu.Unlock()
+		sshClient.Close()
+		return nil, fmt.Errorf("session was disconnected while connecting")
+	}
+	ms.SSHClient = sshClient
+	ms.Status = "connected"
+	ms.mu.Unlock()
 
 	// Start reconnect monitor
 	go m.monitorReconnect(ms)
@@ -160,29 +197,32 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 
 // Disconnect closes a session
 func (m *Manager) Disconnect(sessionID string) error {
+	m.mu.Lock()
+
 	// Use default session if not specified
 	if sessionID == "" {
 		sessionID = m.defaultID
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	ms, ok := m.sessions[sessionID]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("session not found")
 	}
-
-	ms.mu.Lock()
-	if ms.SSHClient != nil {
-		ms.SSHClient.Close()
-	}
-	ms.Status = "disconnected"
-	ms.mu.Unlock()
 
 	// Clear default ID when disconnecting
 	if m.defaultID == sessionID {
 		m.defaultID = ""
+	}
+	m.mu.Unlock()
+
+	ms.mu.Lock()
+	sshClient := ms.SSHClient
+	ms.Status = "disconnected"
+	ms.mu.Unlock()
+
+	if sshClient != nil {
+		sshClient.Close()
 	}
 
 	return nil
@@ -203,9 +243,14 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 		return nil, fmt.Errorf("session not found")
 	}
 
-	ms.mu.RLock()
+	ms.mu.Lock()
+	if ms.Status == "connecting" || ms.Status == "reconnecting" {
+		ms.mu.Unlock()
+		return nil, fmt.Errorf("session is currently connecting")
+	}
 	existingClient := ms.SSHClient
-	ms.mu.RUnlock()
+	ms.Status = "reconnecting"
+	ms.mu.Unlock()
 
 	// Close existing connection
 	if existingClient != nil {
@@ -222,6 +267,12 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	}
 
 	ms.mu.Lock()
+	// Check if a disconnect was requested while we were reconnecting
+	if ms.Status != "reconnecting" {
+		ms.mu.Unlock()
+		sshClient.Close()
+		return nil, fmt.Errorf("session was disconnected while reconnecting")
+	}
 	ms.SSHClient = sshClient
 	ms.Status = "connected"
 	ms.mu.Unlock()

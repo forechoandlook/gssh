@@ -216,10 +216,13 @@ func TestManagerConnect(t *testing.T) {
 		t.Errorf("expected session status 'connected', got %s", sess.Status)
 	}
 
-	// Test duplicate connection
-	_, err = manager.Connect("testuser", host, port, "testpass", "")
-	if err == nil {
-		t.Errorf("expected error for duplicate connection, got nil")
+	// Test duplicate connection (should reuse and return nil error)
+	sess2, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Errorf("expected successful reuse for duplicate connection, got error: %v", err)
+	}
+	if sess2.ID != sess.ID {
+		t.Errorf("expected reused session ID %s, got %s", sess.ID, sess2.ID)
 	}
 }
 
