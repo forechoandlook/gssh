@@ -274,6 +274,10 @@ func (s *SFTPClient) Download(remotePath, localPath string) (int64, error) {
 			return totalWritten, err
 		}
 
+		if err := checkPathTraversal(relPath); err != nil {
+			return totalWritten, err
+		}
+
 		targetPath := filepath.Join(localPath, relPath)
 
 		if info.IsDir() {
@@ -477,6 +481,14 @@ func (pw *progressWriter) Write(p []byte) (n int, err error) {
 		pw.progress(pw.written)
 	}
 	return
+}
+
+// checkPathTraversal ensures that relPath does not escape the destination directory
+func checkPathTraversal(relPath string) error {
+	if !filepath.IsLocal(relPath) {
+		return fmt.Errorf("path traversal detected: %s escapes destination", relPath)
+	}
+	return nil
 }
 
 // expandPath expands ~ to home directory
