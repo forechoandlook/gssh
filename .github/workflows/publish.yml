@@ -8,37 +8,23 @@ on:
 jobs:
   # npm 发布
   publish-npm:
+    if: "contains(github.event.head_commit.message, 'publish')"
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.21'
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Configure Git
-        run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-
-      - name: Bump version and update package.json
+      - name: Get version
         id: version
         run: |
-          npm version patch -m "chore: release version %s [skip ci]"
-          VERSION=$(node -p "require('./package.json').version")
-          git push origin main --follow-tags
+          VERSION=$(echo "${{ github.event.head_commit.message }}" | sed -n 's/.*publish[: ]*\(.*\)/\1/p')
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
           echo "Publishing version: $VERSION"
 
@@ -46,8 +32,18 @@ jobs:
         run: |
           go build -ldflags="-s -w" -o bin/gssh ./cmd/gssh
 
+      - name: Update package.json version
+        run: |
+          VERSION="${{ steps.version.outputs.VERSION }}"
+          npm version $VERSION --no-git-tag-version
+
       - name: Build npm package
         run: npm pack
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
 
       - name: Configure npm
         run: |
