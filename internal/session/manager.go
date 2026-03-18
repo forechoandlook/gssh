@@ -104,19 +104,19 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 			status := s.Status
 			s.mu.RUnlock()
 
-			if status == "connected" {
+			if status == "connected" || status == "connecting" || status == "reconnecting" {
+				m.defaultID = s.ID
 				m.mu.Unlock()
-				return toProtocolSession(s), fmt.Errorf("session already exists")
-			}
-			if status == "connecting" || status == "reconnecting" {
-				m.mu.Unlock()
-				return nil, fmt.Errorf("session is currently connecting")
+				return toProtocolSession(s), nil
 			}
 
 			// Mark as connecting to prevent concurrent connect attempts
 			s.mu.Lock()
 			s.Status = "connecting"
 			s.mu.Unlock()
+
+			// Switch default session
+			m.defaultID = s.ID
 
 			m.mu.Unlock()
 
