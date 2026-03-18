@@ -23,19 +23,7 @@ var (
 )
 
 func main() {
-	// Check for version flag before any parsing
-	if len(os.Args) > 1 && (os.Args[1] == "-v" || os.Args[1] == "--version") {
-		fmt.Printf("gssh version %s\n", version)
-		os.Exit(0)
-	}
-
-	// Check for help flag
-	if len(os.Args) > 1 && (os.Args[1] == "-h" || os.Args[1] == "--help") {
-		printUsage()
-		os.Exit(0)
-	}
-
-	// Parse global -socket flag manually
+	// Parse global -socket flag first
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
 		if args[i] == "-socket" && i+1 < len(args) {
@@ -43,6 +31,18 @@ func main() {
 			args = append(args[:i], args[i+2:]...)
 			i--
 		}
+	}
+
+	// Check for version flag (wrapper prepends -socket, so check parsed args)
+	if len(args) > 0 && (args[0] == "-v" || args[0] == "--version") {
+		fmt.Printf("gssh version %s\n", version)
+		os.Exit(0)
+	}
+
+	// Check for help flag
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		printUsage()
+		os.Exit(0)
 	}
 
 	if len(args) < 1 {
