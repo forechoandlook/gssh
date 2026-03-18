@@ -345,13 +345,7 @@ func getSudoCmd(sudoUser string, sudoLogin bool) string {
 
 // execSudo runs a command with sudo
 func (m *Manager) execSudo(session *ssh.Session, command, password, sudoUser string, sudoLogin bool, timeout int) (*protocol.ExecResult, error) {
-	// Wrap command in shell if it has shell features
-	fullCmd := command
-	if needsShell(command) {
-		fullCmd = fmt.Sprintf("/bin/sh -c %q", command)
-	}
-
-	// Build the sudo command
+	// command is already shell-wrapped by Exec() if needed; don't wrap again.
 	sudoBase := getSudoCmd(sudoUser, sudoLogin)
 
 	type result struct {
@@ -360,7 +354,6 @@ func (m *Manager) execSudo(session *ssh.Session, command, password, sudoUser str
 		exitErr   error
 	}
 	done := make(chan result, 1)
-	timedOut := make(chan struct{})
 
 	go func() {
 		// Set up pipes BEFORE Start
@@ -375,24 +368,13 @@ func (m *Manager) execSudo(session *ssh.Session, command, password, sudoUser str
 			return
 		}
 
-		select {
-		case <-timedOut:
-			session.Signal(ssh.SIGKILL)
-			io.ReadAll(stdout)
-			io.ReadAll(stderr)
-			done <- result{nil, nil, nil}
-			return
-		default:
-		}
-
 		// Build final command: shell pipe for password or direct sudo
 		var cmdToRun string
 		if password != "" {
 			// Use shell pipe: echo password | sudo -S cmd
-			// The shell handles the pipe, avoiding stdin pipe complexity
-			cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo '%s' | %s -S %s", password, sudoBase, fullCmd))
+			cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo '%s' | %s -S %s", password, sudoBase, command))
 		} else {
-			cmdToRun = fmt.Sprintf("%s %s", sudoBase, fullCmd)
+			cmdToRun = fmt.Sprintf("%s %s", sudoBase, command)
 		}
 
 		if err := session.Start(cmdToRun); err != nil {
@@ -413,8 +395,10 @@ func (m *Manager) execSudo(session *ssh.Session, command, password, sudoUser str
 		case res = <-done:
 			timer.Stop()
 		case <-timer.C:
-			close(timedOut)
-			res = <-done
+			// Signal the remote process then close the channel so io.ReadAll unblocks.
+			session.Signal(ssh.SIGKILL)
+			session.Close()
+			<-done // wait for goroutine to finish
 			return &protocol.ExecResult{Stdout: "", Stderr: "", ExitCode: -1}, fmt.Errorf("command timed out")
 		}
 	} else {
@@ -451,7 +435,6 @@ func (m *Manager) execNormal(session *ssh.Session, fullCmd string, timeout int, 
 		exitErr   error
 	}
 	done := make(chan result, 1)
-	timedOut := make(chan struct{})
 
 	go func() {
 		// Set up pipes BEFORE Start
@@ -464,16 +447,6 @@ func (m *Manager) execNormal(session *ssh.Session, fullCmd string, timeout int, 
 		if err != nil {
 			done <- result{nil, nil, err}
 			return
-		}
-
-		select {
-		case <-timedOut:
-			session.Signal(ssh.SIGKILL)
-			io.ReadAll(stdout)
-			io.ReadAll(stderr)
-			done <- result{nil, nil, nil}
-			return
-		default:
 		}
 
 		err = session.Start(fullCmd)
@@ -495,8 +468,10 @@ func (m *Manager) execNormal(session *ssh.Session, fullCmd string, timeout int, 
 		case res = <-done:
 			timer.Stop()
 		case <-timer.C:
-			close(timedOut)
-			res = <-done
+			// Signal the remote process then close the channel so io.ReadAll unblocks.
+			session.Signal(ssh.SIGKILL)
+			session.Close()
+			<-done // wait for goroutine to finish
 			ms.mu.Lock()
 			ms.LastCmd = originalCommand
 			ms.mu.Unlock()

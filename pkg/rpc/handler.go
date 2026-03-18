@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -180,30 +181,30 @@ func ServeUnixSocket(manager *session.Manager, socketPath string) error {
 func handleConnection(conn net.Conn, handler *Handler) {
 	defer conn.Close()
 
-	buf := make([]byte, 4096)
-	for {
-		n, err := conn.Read(buf)
-		if err == io.EOF {
-			return
-		}
-		if err != nil {
-			log.Printf("Read error: %v", err)
-			return
-		}
+	// Use a scanner to read newline-delimited JSON requests.
+	// Each request is one line; max 1 MB to handle large commands/paths.
+	const maxMsgSize = 1024 * 1024
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, maxMsgSize), maxMsgSize)
 
-		data := buf[:n]
+	for scanner.Scan() {
+		data := scanner.Bytes()
 		response, err := handler.Handle(data)
 		if err != nil {
 			log.Printf("Handle error: %v", err)
 			continue
 		}
 
-		// Add newline to flush
+		// Add newline to delimit the response
 		response = append(response, '\n')
 		_, err = conn.Write(response)
 		if err != nil {
 			log.Printf("Write error: %v", err)
+			return
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		log.Printf("Read error: %v", err)
 	}
 }
 
