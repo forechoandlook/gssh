@@ -38,6 +38,7 @@ func NewSSHClient(user, host string, port int, authMethods ...ssh.AuthMethod) (*
 		User:            user,
 		Auth:            authMethods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         10 * time.Second,
 	}
 
 	addr := fmt.Sprintf("%s:%d", host, port)
