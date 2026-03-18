@@ -17,9 +17,9 @@ import (
 	"golang.org/x/term"
 )
 
-const (
-	defaultSocketPath = "/tmp/gssh.sock"
-	version          = "0.1.0"
+var (
+	socketPath = "/tmp/gssh.sock"
+	version    = "dev"
 )
 
 func main() {
@@ -36,7 +36,6 @@ func main() {
 	}
 
 	// Parse global -socket flag manually
-	socketPath := defaultSocketPath
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
 		if args[i] == "-socket" && i+1 < len(args) {

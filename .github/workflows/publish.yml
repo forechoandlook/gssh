@@ -44,7 +44,7 @@ jobs:
           GOARCH: ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
           CGO_ENABLED: '0'
         run: |
-          go build -ldflags="-s -w" -o bin/gssh ./cmd/gssh
+          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o bin/gssh ./cmd/gssh
 
       - name: Create platform package
         run: |
@@ -214,12 +214,13 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: '0'
         run: |
+          VERSION="${GITHUB_REF#refs/tags/v}"
           EXT=""
           if [ "$GOOS" = "windows" ]; then
             EXT=".exe"
           fi
           FILENAME="gssh-${GOOS}-${GOARCH}${EXT}"
-          go build -ldflags="-s -w" -o "$FILENAME" ./cmd/gssh
+          go build -ldflags="-s -w -X main.version=$VERSION" -o "$FILENAME" ./cmd/gssh
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
