@@ -135,6 +135,20 @@ gssh reconnect -s <id>     # 重连
 | `--sudo-user` | 以指定用户运行 sudo |
 | `--sudo-login` | sudo login shell（-i） |
 
+## 限制与注意事项
+
+### sudo 限制
+
+- **密码不能包含单引号**：`--sudo-password` 中包含单引号会破坏 shell 语法
+- **交互式命令不支持**：`sudo vim`、`sudo less`、`sudo -i`（无密码）等需要 TTY 的命令不支持
+- **sudo 缓存**：sudo 有默认 15 分钟的密码缓存，相同 session 内后续 sudo 命令无需重复输入密码
+
+### exec 命令限制
+
+- **不支持交互式命令**：vim、less、top、nano 等需要终端的交互式程序无法使用
+- **密码暴露**：密码通过命令行传递，在 `ps aux` 等命令中可能可见，请确保系统安全
+- **管道命令需加引号**：含 `|`、`&&`、`||`、`>`、`<`、换行等特殊字符的命令需整体加引号
+
 ## 问题解决
 
 如果 forward 或者 exec 卡住，可以重启 daemon 解决

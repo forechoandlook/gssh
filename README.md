@@ -154,12 +154,30 @@ gssh reconnect -s <session_id>
 | `-put` | 上传模式（本地 -> 远程） |
 | `-get` | 下载模式（远程 -> 本地） |
 | `-c command` | SFTP 命令（ls/mkdir/rm） |
-| `-p path` | SFTP 路径 |
+| `-p path` | SFTP 路径（仅 sftp 子命令） |
 | `-t timeout` | 命令超时时间（秒） |
 | `--sudo` | 启用 sudo 模式 |
 | `--sudo-password` | sudo 密码 |
 | `--sudo-user` | 以指定用户运行 sudo |
 | `--sudo-login` | sudo login shell（-i） |
+
+## 限制与注意事项
+
+### sudo 限制
+
+- **密码不能包含单引号**：`--sudo-password` 中包含单引号会破坏 shell 语法
+- **交互式命令不支持**：`sudo vim`、`sudo less`、`sudo -i`（无密码）等需要 TTY 的命令不支持
+- **sudo 缓存**：sudo 有默认 15 分钟的密码缓存，期间相同 session 内的后续 sudo 命令无需重复输入密码
+
+### exec 命令限制
+
+- **不支持交互式命令**：vim、less、top、nano 等需要终端的交互式程序无法使用
+- **密码暴露**：密码通过命令行传递，在 `ps aux` 等命令中可能可见，请确保系统安全
+- **管道命令需加引号**：含 `|`、`&&`、`||`、`>`、`<`、换行等特殊字符的命令需整体加引号，gssh 会自动通过 shell 执行
+
+### SFTP 限制
+
+- `-p` 标志在 connect 命令中表示端口，在 sftp 命令中表示路径，两者作用域不同不会冲突
 
 ## 开发
 
