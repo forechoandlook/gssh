@@ -11,6 +11,7 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // SSHClient encapsulates SSH connection logic
@@ -32,12 +33,83 @@ func (k *KeyboardInteractiveHandler) Challenge(name, instruction string, questio
 	return answers, nil
 }
 
+// getHostKeyCallback returns a host key callback that verifies the host key against the user's known_hosts file.
+// If the host is unknown, it implements Trust-On-First-Use (TOFU) by adding the new key to the known_hosts file.
+func getHostKeyCallback() (ssh.HostKeyCallback, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("could not get user home dir: %w", err)
+	}
+
+	knownHostsPath := filepath.Join(homeDir, ".ssh", "known_hosts")
+
+	// Ensure the .ssh directory exists
+	if err := os.MkdirAll(filepath.Dir(knownHostsPath), 0700); err != nil {
+		return nil, fmt.Errorf("failed to create .ssh directory: %w", err)
+	}
+
+	// Create the known_hosts file if it doesn't exist
+	if _, err := os.Stat(knownHostsPath); os.IsNotExist(err) {
+		f, err := os.OpenFile(knownHostsPath, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create known_hosts file: %w", err)
+		}
+		f.Close()
+	}
+
+	cb, err := knownhosts.New(knownHostsPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create knownhosts callback: %w", err)
+	}
+
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		err := cb(hostname, remote, key)
+		if err == nil {
+			return nil
+		}
+
+		keyErr, ok := err.(*knownhosts.KeyError)
+		if !ok {
+			return err
+		}
+
+		// If len(keyErr.Want) is 0, it means the key is completely unknown (not a mismatch).
+		// We implement Trust-On-First-Use (TOFU) by adding the new key to known_hosts.
+		if len(keyErr.Want) == 0 {
+			f, fErr := os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY, 0600)
+			if fErr != nil {
+				return fmt.Errorf("failed to open known_hosts for appending: %w", fErr)
+			}
+			defer f.Close()
+
+			addresses := []string{knownhosts.Normalize(hostname)}
+			if remoteString := remote.String(); remoteString != hostname {
+				addresses = append(addresses, knownhosts.Normalize(remoteString))
+			}
+
+			line := knownhosts.Line(addresses, key)
+			if _, wErr := f.WriteString(line + "\n"); wErr != nil {
+				return fmt.Errorf("failed to append key to known_hosts: %w", wErr)
+			}
+			return nil
+		}
+
+		// It's a key mismatch (security risk: MITM or host key changed). Reject the connection.
+		return err
+	}, nil
+}
+
 // NewSSHClient creates a new SSH client
 func NewSSHClient(user, host string, port int, authMethods ...ssh.AuthMethod) (*SSHClient, error) {
+	hostKeyCallback, err := getHostKeyCallback()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get host key callback: %w", err)
+	}
+
 	config := &ssh.ClientConfig{
 		User:            user,
 		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hostKeyCallback,
 		Timeout:         10 * time.Second,
 	}
 
