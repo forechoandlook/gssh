@@ -70,9 +70,11 @@ type ReconnectParams struct {
 }
 
 type ExecParams struct {
-	SessionID string `json:"session_id,omitempty"`
-	Command   string `json:"command"`
-	Timeout   int    `json:"timeout,omitempty"` // 超时时间（秒），0 表示无超时
+	SessionID     string `json:"session_id,omitempty"`
+	Command       string `json:"command"`
+	Timeout       int    `json:"timeout,omitempty"` // 超时时间（秒），0 表示无超时
+	Sudo          bool   `json:"sudo,omitempty"`    // 是否以 sudo 运行
+	SudoPassword  string `json:"sudo_password,omitempty"`
 }
 
 type ForwardParams struct {

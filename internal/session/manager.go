@@ -291,7 +291,7 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 }
 
 // Exec executes a command on a session
-func (m *Manager) Exec(sessionID, command string, timeout int) (*protocol.ExecResult, error) {
+func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPassword string) (*protocol.ExecResult, error) {
 	m.mu.RLock()
 	var ms *ManagedSession
 	if sessionID != "" {
@@ -326,11 +326,32 @@ func (m *Manager) Exec(sessionID, command string, timeout int) (*protocol.ExecRe
 		fullCmd = fmt.Sprintf("/bin/sh -c %q", command)
 	}
 
-	// 执行命令，支持超时
+	// 执行命令：sudo 用 PTY + stdin pipe，普通命令直接 CombinedOutput
 	var output []byte
 	var exitErr *ssh.ExitError
 	var ok bool
 
+	if sudo {
+		// sudo 命令：不用 PTY，通过 stdin pipe 写密码
+		var cmdToRun string
+		if sudoPassword != "" {
+			cmdToRun = fmt.Sprintf("echo '%s' | sudo -S %s", sudoPassword, fullCmd)
+		} else {
+			cmdToRun = fullCmd
+		}
+		output, err = session.CombinedOutput(cmdToRun)
+		if err != nil {
+			exitErr, ok = err.(*ssh.ExitError)
+			if ok {
+				return &protocol.ExecResult{Stdout: string(output), Stderr: "", ExitCode: exitErr.ExitStatus()}, nil
+			}
+			return &protocol.ExecResult{Stdout: string(output), Stderr: "", ExitCode: 0}, nil
+		}
+		return &protocol.ExecResult{Stdout: string(output), Stderr: "", ExitCode: 0}, nil
+	}
+
+
+	// 普通命令：直接执行
 	if timeout > 0 {
 		type result struct {
 			out []byte
@@ -345,14 +366,9 @@ func (m *Manager) Exec(sessionID, command string, timeout int) (*protocol.ExecRe
 		case res := <-done:
 			output = res.out
 			err = res.err
-			// 命令执行完成
 		case <-time.After(time.Duration(timeout) * time.Second):
 			session.Signal(ssh.SIGKILL)
-			return &protocol.ExecResult{
-				Stdout:   "",
-				Stderr:   "",
-				ExitCode: -1,
-			}, fmt.Errorf("command timed out after %d seconds", timeout)
+			return &protocol.ExecResult{Stdout: "", Stderr: "", ExitCode: -1}, fmt.Errorf("command timed out")
 		}
 	} else {
 		output, err = session.CombinedOutput(fullCmd)

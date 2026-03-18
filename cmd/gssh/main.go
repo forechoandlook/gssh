@@ -312,7 +312,8 @@ func handleExec(args []string, socketPath string) error {
 
 	sessionID := fs.String("s", "", "Session ID")
 	timeout := fs.Int("t", 0, "Timeout in seconds (0 = no timeout)")
-	sudoPassword := fs.String("S", "", "sudo password")
+	useSudo := fs.Bool("sudo", false, "Run command with sudo")
+	sudoPassword := fs.String("sudo-password", "", "sudo password")
 	askSudoPassword := fs.Bool("ask-sudo-pass", false, "Interactively ask for sudo password")
 
 	fs.Parse(args)
@@ -322,7 +323,9 @@ func handleExec(args []string, socketPath string) error {
 	}
 	command := strings.Join(fs.Args(), " ")
 
-	if *askSudoPassword && *sudoPassword == "" {
+	// Check if sudo is needed
+	needsSudo := *useSudo || strings.Contains(command, "sudo")
+	if needsSudo && *askSudoPassword && *sudoPassword == "" {
 		p, err := readPassword()
 		if err != nil {
 			return fmt.Errorf("failed to read sudo password: %w", err)
@@ -330,14 +333,12 @@ func handleExec(args []string, socketPath string) error {
 		*sudoPassword = p
 	}
 
-	if *sudoPassword != "" && strings.Contains(command, "sudo") {
-		command = fmt.Sprintf("printf '%%s\\n' '%s' | %s -S", *sudoPassword, command)
-	}
-
 	params := protocol.ExecParams{
-		SessionID: *sessionID,
-		Command:   command,
-		Timeout:   *timeout,
+		SessionID:     *sessionID,
+		Command:       command,
+		Timeout:       *timeout,
+		Sudo:          needsSudo,
+		SudoPassword:  *sudoPassword,
 	}
 
 	result, err := sendRequest(socketPath, "exec", params)
@@ -633,7 +634,7 @@ Usage:
   gssh connect -u user -h host [-p port] [-i key_path] [-P password] [--ask-pass]
   gssh disconnect [session_id]
   gssh reconnect [session_id]
-  gssh exec [-s session_id] [-S password | --ask-sudo-pass] "command"
+  gssh exec [-s session_id] [--sudo] [--sudo-password password | --ask-sudo-pass] "command"
   gssh list
   gssh use <session_id>
   gssh forward [-s session_id] -l local_port -r remote_port [-R]
@@ -655,9 +656,10 @@ Options:
   -p port             Port (default: 22)
   -P password         Password
   -i key_path         SSH key path
-  -S password         sudo password
+  --sudo             Enable sudo mode (required for sudo commands)
   --ask-pass          Ask for password interactively
   --ask-sudo-pass     Ask for sudo password interactively
+  --sudo-password     sudo password
   -l local            Local port
   -r remote           Remote port
   -R                  Remote port forward (default: local)
@@ -670,6 +672,7 @@ Options:
 Examples:
   gssh connect -u admin -h 192.168.1.1 -P password
   gssh exec "ls -la"
+  gssh exec --sudo --sudo-password 1234 "su -c 'ls /opt/'"
   gssh reconnect 549b6eff-f62c-4dae-a7e9-298815233cf4
   gssh forward -l 8080 -r 80
   gssh scp -put local.txt /home/user/remote.txt
