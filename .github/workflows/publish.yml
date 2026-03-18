@@ -221,11 +221,12 @@ jobs:
           fi
           FILENAME="gssh-${GOOS}-${GOARCH}${EXT}"
           go build -ldflags="-s -w -X main.version=$VERSION" -o "$FILENAME" ./cmd/gssh
+          ls -la gssh-*
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref }}
-          files: ${{ matrix.goos }}-${{ matrix.goarch }}*
+          files: gssh-${{ matrix.goos }}-${{ matrix.goarch }}*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
