@@ -2,6 +2,8 @@
 
 gssh 是一个供 Agent 使用的 SSH Session 管理工具。通过 Go 语言实现，支持多个 SSH 会话管理、命令执行、端口转发和自动重连。
 
+**设计原则：完全非交互、纯脚本化。所有密码和参数通过命令行传递，不支持交互式操作。**
+
 ## 特性
 
 - 多个 SSH Session 并发管理
@@ -28,19 +30,19 @@ git clone https://github.com/forechoandlook/gssh.git
 cd gssh
 
 # 构建
-go build -o bin/daemon cmd/daemon/main.go
-go build -o bin/gssh cmd/gssh/main.go
+go build -o bin/gssh ./cmd/gssh
+go build -o bin/gssh-daemon ./cmd/daemon
 
 # 复制到系统路径
-cp bin/daemon /usr/local/bin/gssh-daemon
 cp bin/gssh /usr/local/bin/gssh
+cp bin/gssh-daemon /usr/local/bin/gssh-daemon
 ```
 
 ## 启动服务
 
 ```bash
 # 启动 gssh daemon
-gssh-daemon
+gssh-daemon &
 ```
 
 ## 使用方法
@@ -48,13 +50,13 @@ gssh-daemon
 ### 连接 SSH（密码认证）
 
 ```bash
-gssh connect -u admin1 -h xxxx -p xxxx -P xxxxx
+gssh connect -u admin1 -h 192.168.1.1 -P "your-password"
 ```
 
 ### 连接 SSH（密钥认证）
 
 ```bash
-gssh connect -u admin1 -h example.com -i ~/.ssh/id_rsa
+gssh connect -u admin1 -h example.com -i ~/.ssh/id_ed25519
 ```
 
 ### 执行命令
@@ -66,17 +68,20 @@ gssh exec "ls -la"
 # 指定 session
 gssh exec -s <session_id> "pwd"
 
-# 带超时命令
-gssh exec -t 10 "ls -la"
+# 带超时命令（秒）
+gssh exec -t 10 "sleep 5"
 
 # sudo 命令
-gssh exec --sudo --sudo-password "1234" "sudo systemctl restart nginx"
+gssh exec --sudo --sudo-password "your-sudo-password" "systemctl restart nginx"
 
 # sudo 以其他用户运行
-gssh exec --sudo --sudo-password "1234" --sudo-user "www-data" "whoami"
+gssh exec --sudo --sudo-password "your-sudo-password" --sudo-user "www-data" "whoami"
 
 # sudo login shell
-gssh exec --sudo --sudo-password "1234" --sudo-login "whoami"
+gssh exec --sudo --sudo-password "your-sudo-password" --sudo-login "whoami"
+
+# 后台运行（推荐格式）
+gssh exec "nohup python3 app.py > /dev/null 2>&1 &"
 ```
 
 ### 端口转发
@@ -141,7 +146,7 @@ gssh reconnect -s <session_id>
 | `-u user` | 用户名 |
 | `-h host` | 主机地址 |
 | `-p port` | 端口（默认：22） |
-| `-P password` | 密码 |
+| `-P password` | SSH 密码 |
 | `-i key_path` | SSH 密钥路径 |
 | `-l local` | 本地端口 |
 | `-r remote` | 远程端口 |
@@ -155,8 +160,6 @@ gssh reconnect -s <session_id>
 | `--sudo-password` | sudo 密码 |
 | `--sudo-user` | 以指定用户运行 sudo |
 | `--sudo-login` | sudo login shell（-i） |
-| `--ask-pass` | 交互输入 SSH 密码 |
-| `--ask-sudo-pass` | 交互输入 sudo 密码 |
 
 ## 开发
 
