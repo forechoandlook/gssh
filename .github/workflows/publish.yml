@@ -45,12 +45,14 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o bin/gssh ./cmd/gssh
+          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o bin/gssh-daemon ./cmd/daemon
 
       - name: Create platform package
         run: |
           PKG_NAME="@zzzwy/gssh-${{ matrix.platform }}-${{ matrix.arch }}"
           mkdir -p "dist/${PKG_NAME//\//-}"
           cp bin/gssh "dist/${PKG_NAME//\//-}/gssh"
+          cp bin/gssh-daemon "dist/${PKG_NAME//\//-}/gssh-daemon"
 
           cat > "dist/${PKG_NAME//\//-}/package.json" << PKGJSON
           {
@@ -107,7 +109,7 @@ jobs:
         run: |
           mkdir -p dist/zzzwy-gssh
 
-          # bin-wrapper.js: auto-installs platform binary then runs it
+          # bin-wrapper.js: auto-installs platform binary + daemon, then starts daemon and runs gssh
           cat > dist/zzzwy-gssh/bin-wrapper.js << 'WRAPPER'
           #!/usr/bin/env node
           var path = require('path');
@@ -119,38 +121,40 @@ jobs:
                                             n === 'linux-arm64'  ? 'linux-arm64' :
                                             'linux-x64');
 
-          // Find npm global prefix (node binary is in npm_prefix/bin/node)
           var npmPrefix = child_process.execSync('npm config get prefix', { encoding: 'utf8' }).trim();
-          var bin = path.join(npmPrefix, 'lib', 'node_modules', name, 'gssh');
+          var pkgDir = path.join(npmPrefix, 'lib', 'node_modules', name);
+          var bin = path.join(pkgDir, 'gssh');
+          var daemonBin = path.join(pkgDir, 'gssh-daemon');
           var gsshBin = path.join(npmPrefix, 'bin', 'gssh');
-          if (process.platform === 'win32') { bin += '.exe'; gsshBin += '.exe'; }
+          var socketPath = '/tmp/gssh.sock';
+          if (process.platform === 'win32') { bin += '.exe'; daemonBin += '.exe'; gsshBin += '.exe'; }
 
-          function run() {
-            var c = child_process.spawn(bin, process.argv.slice(2), { stdio: 'inherit' });
-            c.on('exit', function(code) { process.exit(code || 0); });
-          }
-
-          // Check if platform binary exists, auto-install if not
+          // Auto-install platform package if not present
           try { require('fs').accessSync(bin); } catch(e) {
             console.error('gssh: auto-installing platform binary...');
-            // Remove conflicting symlink/file in global bin
             try { require('fs').unlinkSync(gsshBin); } catch(_) {}
-            // Use npm pack + tar to bypass npm's bin linking (avoids EEXIST)
             var tmpDir = path.join(os.tmpdir(), 'gssh-install-' + Date.now());
             child_process.execSync('mkdir -p ' + tmpDir + ' && cd ' + tmpDir + ' && npm pack ' + name + ' && tar -xzf *.tgz && rm *.tgz', { stdio: 'inherit' });
-            var pkgDir = path.join(tmpDir, 'package');
-            var targetDir = path.join(npmPrefix, 'lib', 'node_modules', name);
-            // Remove old installation if exists
-            try { require('fs').rmSync(targetDir, { recursive: true }); } catch(_) {}
-            require('fs').mkdirSync(path.dirname(targetDir), { recursive: true });
-            require('fs').renameSync(pkgDir, targetDir);
-            // Copy binary to global bin (overwrite this wrapper's symlink)
-            require('fs').copyFileSync(path.join(targetDir, 'gssh'), gsshBin);
+            var extracted = path.join(tmpDir, 'package');
+            try { require('fs').rmSync(pkgDir, { recursive: true }); } catch(_) {}
+            require('fs').mkdirSync(path.dirname(pkgDir), { recursive: true });
+            require('fs').renameSync(extracted, pkgDir);
+            require('fs').copyFileSync(path.join(pkgDir, 'gssh'), gsshBin);
             require('fs').chmodSync(gsshBin, 0o755);
             require('fs').rmSync(tmpDir, { recursive: true, force: true });
             console.log('gssh installed to ' + gsshBin);
           }
-          run();
+
+          // Auto-start daemon if not running
+          try { require('fs').accessSync(socketPath); } catch(e) {
+            console.error('gssh: starting daemon...');
+            child_process.spawn(daemonBin, ['-socket', socketPath], { stdio: 'ignore', detached: true, shell: false }).unref();
+            require('fs').chmodSync(socketPath, '0600');
+            require('child_process').execSync('sleep 1');
+          }
+
+          var c = child_process.spawn(bin, ['-socket', socketPath].concat(process.argv.slice(2)), { stdio: 'inherit' });
+          c.on('exit', function(code) { process.exit(code || 0); });
           WRAPPER
 
           # package.json for main redirect package
@@ -219,9 +223,8 @@ jobs:
           if [ "$GOOS" = "windows" ]; then
             EXT=".exe"
           fi
-          FILENAME="gssh-${GOOS}-${GOARCH}${EXT}"
-          go build -ldflags="-s -w -X main.version=$VERSION" -o "$FILENAME" ./cmd/gssh
-          ls -la gssh-*
+          go build -ldflags="-s -w -X main.version=$VERSION" -o "gssh-${GOOS}-${GOARCH}${EXT}" ./cmd/gssh
+          go build -ldflags="-s -w" -o "gssh-daemon-${GOOS}-${GOARCH}${EXT}" ./cmd/daemon
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2

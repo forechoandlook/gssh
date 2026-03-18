@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -11,25 +12,31 @@ import (
 	"gssh/pkg/rpc"
 )
 
-const (
-	defaultSocketPath = "/tmp/gssh.sock"
-)
+var version = "dev"
+
+var socketPath string
 
 func main() {
-	socketPath := flag.String("socket", defaultSocketPath, "Unix socket path")
+	// Check for version flag before flag parsing
+	if len(os.Args) > 1 && (os.Args[1] == "-v" || os.Args[1] == "--version") {
+		fmt.Printf("gssh version %s\n", version)
+		os.Exit(0)
+	}
+
+	flag.StringVar(&socketPath, "socket", "/tmp/gssh.sock", "Unix socket path")
 	flag.Parse()
 
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 	log.SetOutput(os.Stderr)
 
-	log.Printf("Starting gssh daemon on %s", *socketPath)
+	log.Printf("Starting gssh daemon on %s", socketPath)
 
 	// Create session manager
 	manager := session.NewManager()
 
 	// Start RPC server
 	go func() {
-		if err := rpc.ServeUnixSocket(manager, *socketPath); err != nil {
+		if err := rpc.ServeUnixSocket(manager, socketPath); err != nil {
 			log.Printf("RPC server error: %v", err)
 			os.Exit(1)
 		}
@@ -41,5 +48,5 @@ func main() {
 	<-sigCh
 
 	log.Println("Shutting down...")
-	os.Remove(*socketPath)
+	os.Remove(socketPath)
 }
