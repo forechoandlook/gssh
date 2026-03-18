@@ -230,6 +230,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref }}
-          files: gssh-${{ matrix.goos }}-${{ matrix.goarch }}*
+          files: |
+            gssh-${{ matrix.goos }}-${{ matrix.goarch }}*
+            gssh-daemon-${{ matrix.goos }}-${{ matrix.goarch }}*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
