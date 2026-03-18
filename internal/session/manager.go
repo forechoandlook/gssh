@@ -285,17 +285,19 @@ func (m *Manager) Exec(sessionID, command string, timeout int) (*protocol.ExecRe
 		output, err = session.CombinedOutput(fullCmd)
 	}
 
+	ms.mu.Lock()
+	ms.LastCmd = command
+	ms.mu.Unlock()
+
 	if err != nil {
 		exitErr, ok = err.(*ssh.ExitError)
 		if ok {
-			ms.LastCmd = command
 			return &protocol.ExecResult{
 				Stdout:   string(output),
 				Stderr:   "",
 				ExitCode: exitErr.ExitStatus(),
 			}, nil
 		}
-		ms.LastCmd = command
 		return &protocol.ExecResult{
 			Stdout:   string(output),
 			Stderr:   "",
@@ -303,7 +305,6 @@ func (m *Manager) Exec(sessionID, command string, timeout int) (*protocol.ExecRe
 		}, nil
 	}
 
-	ms.LastCmd = command
 	return &protocol.ExecResult{
 		Stdout:   string(output),
 		Stderr:   "",
