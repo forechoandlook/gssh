@@ -37,6 +37,8 @@ gssh connect -u user -h host -i ~/.ssh/id_rsa
 | `scp` / `sync` | 文件传输与同步 |
 | `sftp` | SFTP 操作 |
 | `forward` | 端口转发 |
+| `forwards`| 列出所有端口转发 |
+| `forward-close`| 关闭端口转发 |
 | `list` | 列出 session |
 | `use` | 切换默认 session |
 
@@ -84,6 +86,12 @@ gssh forward -l 8080 -r 80
 
 # 远程转发: remote:9000 -> localhost:3000
 gssh forward -R -l 9000 -r 3000
+
+# 列出所有端口转发
+gssh forwards
+
+# 关闭端口转发
+gssh forward-close <forward_id>
 ```
 
 ## Session 管理

@@ -73,12 +73,20 @@ func (f *Forwarder) startLocalForward() {
 				f.mu.RUnlock()
 				return
 			}
+			listener := f.listener
 			f.mu.RUnlock()
 
-			// Set deadline to prevent blocking forever
-			f.listener.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second))
+			if listener == nil {
+				time.Sleep(1 * time.Second)
+				continue
+			}
 
-			conn, err := f.listener.Accept()
+			// Set deadline to prevent blocking forever
+			if tcpListener, ok := listener.(*net.TCPListener); ok {
+				tcpListener.SetDeadline(time.Now().Add(5 * time.Second))
+			}
+
+			conn, err := listener.Accept()
 			if err != nil {
 				// Check if it's a timeout
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
@@ -188,10 +196,16 @@ func (f *Forwarder) startRemoteForward() {
 				f.mu.RUnlock()
 				return
 			}
+			currentListener := f.listener
 			f.mu.RUnlock()
 
+			if currentListener == nil {
+				time.Sleep(1 * time.Second)
+				continue
+			}
+
 			// Wait for a forwarded connection
-			remoteConn, err := listener.Accept()
+			remoteConn, err := currentListener.Accept()
 			if err != nil {
 				f.mu.RLock()
 				closed := f.closed
