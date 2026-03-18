@@ -314,6 +314,8 @@ func handleExec(args []string, socketPath string) error {
 	timeout := fs.Int("t", 0, "Timeout in seconds (0 = no timeout)")
 	useSudo := fs.Bool("sudo", false, "Run command with sudo")
 	sudoPassword := fs.String("sudo-password", "", "sudo password")
+	sudoUser := fs.String("sudo-user", "", "Run command as specified user (-u)")
+	sudoLogin := fs.Bool("sudo-login", false, "Run sudo with login shell (-i)")
 	askSudoPassword := fs.Bool("ask-sudo-pass", false, "Interactively ask for sudo password")
 
 	fs.Parse(args)
@@ -339,6 +341,8 @@ func handleExec(args []string, socketPath string) error {
 		Timeout:       *timeout,
 		Sudo:          needsSudo,
 		SudoPassword:  *sudoPassword,
+		SudoUser:      *sudoUser,
+		SudoLogin:     *sudoLogin,
 	}
 
 	result, err := sendRequest(socketPath, "exec", params)
@@ -634,7 +638,7 @@ Usage:
   gssh connect -u user -h host [-p port] [-i key_path] [-P password] [--ask-pass]
   gssh disconnect [session_id]
   gssh reconnect [session_id]
-  gssh exec [-s session_id] [--sudo] [--sudo-password password | --ask-sudo-pass] "command"
+  gssh exec [-s session_id] [--sudo] [--sudo-password password | --ask-sudo-pass] [-u user] [-i] "command"
   gssh list
   gssh use <session_id>
   gssh forward [-s session_id] -l local_port -r remote_port [-R]
@@ -660,6 +664,8 @@ Options:
   --ask-pass          Ask for password interactively
   --ask-sudo-pass     Ask for sudo password interactively
   --sudo-password     sudo password
+  --sudo-user         Run command as specified user (-u)
+  --sudo-login        Run sudo with login shell (-i)
   -l local            Local port
   -r remote           Remote port
   -R                  Remote port forward (default: local)
@@ -672,7 +678,9 @@ Options:
 Examples:
   gssh connect -u admin -h 192.168.1.1 -P password
   gssh exec "ls -la"
-  gssh exec --sudo --sudo-password 1234 "su -c 'ls /opt/'"
+  gssh exec --sudo --sudo-password 1234 "ls /root/"
+  gssh exec --sudo --sudo-user www-data "whoami"
+  gssh exec --sudo --sudo-login --sudo-password 1234 "whoami"
   gssh reconnect 549b6eff-f62c-4dae-a7e9-298815233cf4
   gssh forward -l 8080 -r 80
   gssh scp -put local.txt /home/user/remote.txt

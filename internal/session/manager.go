@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -291,7 +292,7 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 }
 
 // Exec executes a command on a session
-func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPassword string) (*protocol.ExecResult, error) {
+func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPassword string, sudoUser string, sudoLogin bool) (*protocol.ExecResult, error) {
 	m.mu.RLock()
 	var ms *ManagedSession
 	if sessionID != "" {
@@ -312,91 +313,221 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 	}
 	ms.mu.RUnlock()
 
-	// 复用 SSH 连接，创建新的 session 执行命令
 	session, err := ms.SSHClient.Client.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 	defer session.Close()
 
-	// 检测是否需要通过 shell 执行
 	fullCmd := command
 	if needsShell(command) {
-		// 使用 /bin/sh 更通用
 		fullCmd = fmt.Sprintf("/bin/sh -c %q", command)
 	}
 
-	// 执行命令：sudo 用 PTY + stdin pipe，普通命令直接 CombinedOutput
-	var output []byte
-	var exitErr *ssh.ExitError
-	var ok bool
-
 	if sudo {
-		// sudo 命令：不用 PTY，通过 stdin pipe 写密码
-		var cmdToRun string
-		if sudoPassword != "" {
-			cmdToRun = fmt.Sprintf("echo '%s' | sudo -S %s", sudoPassword, fullCmd)
-		} else {
-			cmdToRun = fullCmd
-		}
-		output, err = session.CombinedOutput(cmdToRun)
-		if err != nil {
-			exitErr, ok = err.(*ssh.ExitError)
-			if ok {
-				return &protocol.ExecResult{Stdout: string(output), Stderr: "", ExitCode: exitErr.ExitStatus()}, nil
-			}
-			return &protocol.ExecResult{Stdout: string(output), Stderr: "", ExitCode: 0}, nil
-		}
-		return &protocol.ExecResult{Stdout: string(output), Stderr: "", ExitCode: 0}, nil
+		return m.execSudo(session, fullCmd, sudoPassword, sudoUser, sudoLogin, timeout)
 	}
 
+	return m.execNormal(session, fullCmd, timeout, command, ms)
+}
 
-	// 普通命令：直接执行
-	if timeout > 0 {
-		type result struct {
-			out []byte
-			err error
+// execSudo runs a command with sudo, using temp file for password
+// getSudoCmd returns the sudo base command with options
+func getSudoCmd(sudoUser string, sudoLogin bool) string {
+	if sudoLogin {
+		return "sudo -i"
+	}
+	if sudoUser != "" {
+		return fmt.Sprintf("sudo -u %s", sudoUser)
+	}
+	return "sudo"
+}
+
+// execSudo runs a command with sudo
+func (m *Manager) execSudo(session *ssh.Session, command, password, sudoUser string, sudoLogin bool, timeout int) (*protocol.ExecResult, error) {
+	// Wrap command in shell if it has shell features
+	fullCmd := command
+	if needsShell(command) {
+		fullCmd = fmt.Sprintf("/bin/sh -c %q", command)
+	}
+
+	// Build the sudo command
+	sudoBase := getSudoCmd(sudoUser, sudoLogin)
+
+	type result struct {
+		stdoutBuf []byte
+		stderrBuf []byte
+		exitErr   error
+	}
+	done := make(chan result, 1)
+	timedOut := make(chan struct{})
+
+	go func() {
+		// Set up pipes BEFORE Start
+		stdout, err := session.StdoutPipe()
+		if err != nil {
+			done <- result{nil, nil, err}
+			return
 		}
-		done := make(chan result, 1)
-		go func() {
-			out, err := session.CombinedOutput(fullCmd)
-			done <- result{out, err}
-		}()
+		stderr, err := session.StderrPipe()
+		if err != nil {
+			done <- result{nil, nil, err}
+			return
+		}
+
 		select {
-		case res := <-done:
-			output = res.out
-			err = res.err
-		case <-time.After(time.Duration(timeout) * time.Second):
+		case <-timedOut:
 			session.Signal(ssh.SIGKILL)
+			io.ReadAll(stdout)
+			io.ReadAll(stderr)
+			done <- result{nil, nil, nil}
+			return
+		default:
+		}
+
+		// Build final command: shell pipe for password or direct sudo
+		var cmdToRun string
+		if password != "" {
+			// Use shell pipe: echo password | sudo -S cmd
+			// The shell handles the pipe, avoiding stdin pipe complexity
+			cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo '%s' | %s -S %s", password, sudoBase, fullCmd))
+		} else {
+			cmdToRun = fmt.Sprintf("%s %s", sudoBase, fullCmd)
+		}
+
+		if err := session.Start(cmdToRun); err != nil {
+			done <- result{nil, nil, err}
+			return
+		}
+
+		stdoutBuf, _ := io.ReadAll(stdout)
+		stderrBuf, _ := io.ReadAll(stderr)
+		err = session.Wait()
+		done <- result{stdoutBuf, stderrBuf, err}
+	}()
+
+	var res result
+	if timeout > 0 {
+		timer := time.NewTimer(time.Duration(timeout) * time.Second)
+		select {
+		case res = <-done:
+			timer.Stop()
+		case <-timer.C:
+			close(timedOut)
+			res = <-done
 			return &protocol.ExecResult{Stdout: "", Stderr: "", ExitCode: -1}, fmt.Errorf("command timed out")
 		}
 	} else {
-		output, err = session.CombinedOutput(fullCmd)
+		res = <-done
 	}
 
-	ms.mu.Lock()
-	ms.LastCmd = command
-	ms.mu.Unlock()
-
-	if err != nil {
-		exitErr, ok = err.(*ssh.ExitError)
-		if ok {
+	if res.exitErr != nil {
+		if exitErr, ok := res.exitErr.(*ssh.ExitError); ok {
 			return &protocol.ExecResult{
-				Stdout:   string(output),
-				Stderr:   "",
+				Stdout:   string(res.stdoutBuf),
+				Stderr:   string(res.stderrBuf),
 				ExitCode: exitErr.ExitStatus(),
 			}, nil
 		}
 		return &protocol.ExecResult{
-			Stdout:   string(output),
-			Stderr:   "",
+			Stdout:   string(res.stdoutBuf),
+			Stderr:   string(res.stderrBuf),
 			ExitCode: 0,
 		}, nil
 	}
 
 	return &protocol.ExecResult{
-		Stdout:   string(output),
-		Stderr:   "",
+		Stdout:   string(res.stdoutBuf),
+		Stderr:   string(res.stderrBuf),
+		ExitCode: 0,
+	}, nil
+}
+
+// execNormal runs a command without sudo
+func (m *Manager) execNormal(session *ssh.Session, fullCmd string, timeout int, originalCommand string, ms *ManagedSession) (*protocol.ExecResult, error) {
+	type result struct {
+		stdoutBuf []byte
+		stderrBuf []byte
+		exitErr   error
+	}
+	done := make(chan result, 1)
+	timedOut := make(chan struct{})
+
+	go func() {
+		// Set up pipes BEFORE Start
+		stdout, err := session.StdoutPipe()
+		if err != nil {
+			done <- result{nil, nil, err}
+			return
+		}
+		stderr, err := session.StderrPipe()
+		if err != nil {
+			done <- result{nil, nil, err}
+			return
+		}
+
+		select {
+		case <-timedOut:
+			session.Signal(ssh.SIGKILL)
+			io.ReadAll(stdout)
+			io.ReadAll(stderr)
+			done <- result{nil, nil, nil}
+			return
+		default:
+		}
+
+		err = session.Start(fullCmd)
+		if err != nil {
+			done <- result{nil, nil, err}
+			return
+		}
+
+		stdoutBuf, _ := io.ReadAll(stdout)
+		stderrBuf, _ := io.ReadAll(stderr)
+		err = session.Wait()
+		done <- result{stdoutBuf, stderrBuf, err}
+	}()
+
+	var res result
+	if timeout > 0 {
+		timer := time.NewTimer(time.Duration(timeout) * time.Second)
+		select {
+		case res = <-done:
+			timer.Stop()
+		case <-timer.C:
+			close(timedOut)
+			res = <-done
+			ms.mu.Lock()
+			ms.LastCmd = originalCommand
+			ms.mu.Unlock()
+			return &protocol.ExecResult{Stdout: "", Stderr: "", ExitCode: -1}, fmt.Errorf("command timed out")
+		}
+	} else {
+		res = <-done
+	}
+
+	ms.mu.Lock()
+	ms.LastCmd = originalCommand
+	ms.mu.Unlock()
+
+	if res.exitErr != nil {
+		if exitErr, ok := res.exitErr.(*ssh.ExitError); ok {
+			return &protocol.ExecResult{
+				Stdout:   string(res.stdoutBuf),
+				Stderr:   string(res.stderrBuf),
+				ExitCode: exitErr.ExitStatus(),
+			}, nil
+		}
+		return &protocol.ExecResult{
+			Stdout:   string(res.stdoutBuf),
+			Stderr:   string(res.stderrBuf),
+			ExitCode: 0,
+		}, nil
+	}
+
+	return &protocol.ExecResult{
+		Stdout:   string(res.stdoutBuf),
+		Stderr:   string(res.stderrBuf),
 		ExitCode: 0,
 	}, nil
 }

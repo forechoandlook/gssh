@@ -75,6 +75,8 @@ type ExecParams struct {
 	Timeout       int    `json:"timeout,omitempty"` // 超时时间（秒），0 表示无超时
 	Sudo          bool   `json:"sudo,omitempty"`    // 是否以 sudo 运行
 	SudoPassword  string `json:"sudo_password,omitempty"`
+	SudoUser      string `json:"sudo_user,omitempty"` // -u 指定用户
+	SudoLogin     bool   `json:"sudo_login,omitempty"`  // -i login shell
 }
 
 type ForwardParams struct {

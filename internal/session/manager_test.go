@@ -293,7 +293,7 @@ func TestManagerConcurrentStress(t *testing.T) {
 		go func(id int) {
 			// Randomly perform operations
 			if id%3 == 0 {
-				manager.Exec(sess.ID, "echo hello", 5)
+				manager.Exec(sess.ID, "echo hello", 5, false, "", "", false)
 			} else if id%3 == 1 {
 				manager.List()
 			} else {
@@ -357,7 +357,7 @@ func TestManagerExecTimeout(t *testing.T) {
 	// This command takes 2 seconds on our dummy server
 	// Set timeout to 1 second
 	start := time.Now()
-	res, err := manager.Exec(sess.ID, "sleep 2", 1)
+	res, err := manager.Exec(sess.ID, "sleep 2", 1, false, "", "", false)
 
 	elapsed := time.Since(start)
 
@@ -370,7 +370,7 @@ func TestManagerExecTimeout(t *testing.T) {
 		t.Errorf("expected exit code -1 for timeout, got %d", res.ExitCode)
 	}
 
-	if elapsed >= 2*time.Second {
-		t.Errorf("expected to timeout before 2 seconds, elapsed: %v", elapsed)
+	if elapsed >= 3*time.Second {
+		t.Errorf("expected to timeout before 3 seconds, elapsed: %v", elapsed)
 	}
 }

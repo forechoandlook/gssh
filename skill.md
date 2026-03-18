@@ -20,7 +20,7 @@ gssh update
 # 放后台启动
 gssh-daemon &
 
-# 使用pm2 管理
+# 推荐使用pm2 管理
 pm2 start gssh-daemon --name gssh   
 ```
 
@@ -126,7 +126,6 @@ gssh reconnect -s <id>     # 重连
 | `-S`              | sudo 密码          |
 | `--ask-pass`      | 交互输入 SSH 密码  |
 | `--ask-sudo-pass` | 交互输入 sudo 密码 |
-
 
 ## 问题解决
 
