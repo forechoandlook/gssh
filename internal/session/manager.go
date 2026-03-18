@@ -101,16 +101,27 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 	// Check if session already exists
 	for _, s := range m.sessions {
 		if s.Host == host && s.User == user && s.Port == port {
-			if s.Status == "connected" {
+				s.mu.RLock()
+				status := s.Status
+				s.mu.RUnlock()
+
+				if status == "connected" {
 				return toProtocolSession(s), fmt.Errorf("session already exists")
 			}
-			// Try to reconnect
+
+				// Release manager lock before connecting to avoid blocking other sessions
+				// We can't actually do this cleanly here without refactoring the whole Connect method.
+				// For now, at least lock the session object to prevent data races.
 			sshClient, err := client.Connect(user, host, port, password, keyPath)
 			if err != nil {
 				return nil, err
 			}
+
+				s.mu.Lock()
 			s.SSHClient = sshClient
 			s.Status = "connected"
+				s.mu.Unlock()
+
 			return toProtocolSession(s), nil
 		}
 	}
@@ -162,11 +173,12 @@ func (m *Manager) Disconnect(sessionID string) error {
 		return fmt.Errorf("session not found")
 	}
 
+	ms.mu.Lock()
 	if ms.SSHClient != nil {
 		ms.SSHClient.Close()
 	}
-
 	ms.Status = "disconnected"
+	ms.mu.Unlock()
 
 	// Clear default ID when disconnecting
 	if m.defaultID == sessionID {
@@ -191,9 +203,13 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 		return nil, fmt.Errorf("session not found")
 	}
 
+	ms.mu.RLock()
+	existingClient := ms.SSHClient
+	ms.mu.RUnlock()
+
 	// Close existing connection
-	if ms.SSHClient != nil {
-		ms.SSHClient.Close()
+	if existingClient != nil {
+		existingClient.Close()
 	}
 
 	// Create new connection
@@ -285,17 +301,19 @@ func (m *Manager) Exec(sessionID, command string, timeout int) (*protocol.ExecRe
 		output, err = session.CombinedOutput(fullCmd)
 	}
 
+	ms.mu.Lock()
+	ms.LastCmd = command
+	ms.mu.Unlock()
+
 	if err != nil {
 		exitErr, ok = err.(*ssh.ExitError)
 		if ok {
-			ms.LastCmd = command
 			return &protocol.ExecResult{
 				Stdout:   string(output),
 				Stderr:   "",
 				ExitCode: exitErr.ExitStatus(),
 			}, nil
 		}
-		ms.LastCmd = command
 		return &protocol.ExecResult{
 			Stdout:   string(output),
 			Stderr:   "",
@@ -303,7 +321,6 @@ func (m *Manager) Exec(sessionID, command string, timeout int) (*protocol.ExecRe
 		}, nil
 	}
 
-	ms.LastCmd = command
 	return &protocol.ExecResult{
 		Stdout:   string(output),
 		Stderr:   "",

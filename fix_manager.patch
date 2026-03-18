@@ -1,0 +1,79 @@
+--- internal/session/manager.go
++++ internal/session/manager.go
+@@ -100,16 +100,24 @@
+	// Check if session already exists
+	for _, s := range m.sessions {
+		if s.Host == host && s.User == user && s.Port == port {
+-			if s.Status == "connected" {
++			s.mu.RLock()
++			status := s.Status
++			s.mu.RUnlock()
++
++			if status == "connected" {
+				return toProtocolSession(s), fmt.Errorf("session already exists")
+			}
+			// Try to reconnect
+			sshClient, err := client.Connect(user, host, port, password, keyPath)
+			if err != nil {
+				return nil, err
+			}
++
++			s.mu.Lock()
+			s.SSHClient = sshClient
+			s.Status = "connected"
++			s.mu.Unlock()
++
+			return toProtocolSession(s), nil
+		}
+	}
+@@ -159,10 +167,12 @@
+		return fmt.Errorf("session not found")
+	}
+
++	ms.mu.Lock()
+	if ms.SSHClient != nil {
+		ms.SSHClient.Close()
+	}
+-
+	ms.Status = "disconnected"
++	ms.mu.Unlock()
+
+	// Clear default ID when disconnecting
+	if m.defaultID == sessionID {
+@@ -188,10 +198,14 @@
+		return nil, fmt.Errorf("session not found")
+	}
+
++	ms.mu.RLock()
++	existingClient := ms.SSHClient
++	ms.mu.RUnlock()
++
+	// Close existing connection
+-	if ms.SSHClient != nil {
+-		ms.SSHClient.Close()
++	if existingClient != nil {
++		existingClient.Close()
+	}
+
+	// Create new connection
+	sshClient, err := client.Connect(ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath)
+@@ -239,15 +253,16 @@
+	}
+
+	ms.mu.RLock()
+-	if ms.SSHClient == nil {
++	sshClient := ms.SSHClient
++	ms.mu.RUnlock()
++
++	if sshClient == nil {
+-		ms.mu.RUnlock()
+		return nil, fmt.Errorf("session not connected")
+	}
+-	ms.mu.RUnlock()
+
+	// 复用 SSH 连接，创建新的 session 执行命令
+-	session, err := ms.SSHClient.Client.NewSession()
++	session, err := sshClient.Client.NewSession()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create session: %w", err)
+	}
