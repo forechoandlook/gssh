@@ -124,7 +124,7 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 			sshClient, err := client.Connect(user, host, port, password, keyPath)
 			if err != nil {
 				s.mu.Lock()
-				s.Status = "disconnected"
+				s.Status = "offline"
 				s.mu.Unlock()
 				return nil, err
 			}
@@ -261,7 +261,7 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	sshClient, err := client.Connect(ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath)
 	if err != nil {
 		ms.mu.Lock()
-		ms.Status = "disconnected"
+		ms.Status = "offline"
 		ms.mu.Unlock()
 		return nil, err
 	}
@@ -332,18 +332,24 @@ func (m *Manager) Exec(sessionID, command string, timeout int) (*protocol.ExecRe
 	var ok bool
 
 	if timeout > 0 {
-		done := make(chan struct{})
+		type result struct {
+			out []byte
+			err error
+		}
+		done := make(chan result, 1)
 		go func() {
-			output, err = session.CombinedOutput(fullCmd)
-			close(done)
+			out, err := session.CombinedOutput(fullCmd)
+			done <- result{out, err}
 		}()
 		select {
-		case <-done:
+		case res := <-done:
+			output = res.out
+			err = res.err
 			// 命令执行完成
 		case <-time.After(time.Duration(timeout) * time.Second):
 			session.Signal(ssh.SIGKILL)
 			return &protocol.ExecResult{
-				Stdout:   string(output),
+				Stdout:   "",
 				Stderr:   "",
 				ExitCode: -1,
 			}, fmt.Errorf("command timed out after %d seconds", timeout)
@@ -666,14 +672,30 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			return
 		}
 
-		if sshClient == nil || sshClient.Client == nil {
+		isAlive := false
+		if sshClient != nil && sshClient.Client != nil {
+			// Try to send a keepalive request
+			_, _, err := sshClient.Client.SendRequest("keepalive@gssh", true, nil)
+			if err == nil {
+				isAlive = true
+			}
+		}
+
+		if !isAlive {
 			ms.mu.Lock()
 			ms.Status = "reconnecting"
+			if sshClient != nil {
+				sshClient.Close()
+				ms.SSHClient = nil
+			}
 			ms.mu.Unlock()
 
 			// Try to reconnect
 			newClient, err := client.Connect(ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath)
 			if err != nil {
+				ms.mu.Lock()
+				ms.Status = "offline"
+				ms.mu.Unlock()
 				continue
 			}
 
