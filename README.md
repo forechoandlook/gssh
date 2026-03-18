@@ -17,7 +17,7 @@ gssh 是一个供 Agent 使用的 SSH Session 管理工具。通过 Go 语言实
 ### 使用 npm（推荐）
 
 ```bash
-npm install -g gssh-agent
+npm install -g @zzzwy/gssh
 ```
 
 ### 手动安装
@@ -70,7 +70,13 @@ gssh exec -s <session_id> "pwd"
 gssh exec -t 10 "ls -la"
 
 # sudo 命令
-gssh exec -S password "sudo systemctl restart nginx"
+gssh exec --sudo --sudo-password "1234" "sudo systemctl restart nginx"
+
+# sudo 以其他用户运行
+gssh exec --sudo --sudo-password "1234" --sudo-user "www-data" "whoami"
+
+# sudo login shell
+gssh exec --sudo --sudo-password "1234" --sudo-login "whoami"
 ```
 
 ### 端口转发
@@ -145,7 +151,10 @@ gssh reconnect -s <session_id>
 | `-c command` | SFTP 命令（ls/mkdir/rm） |
 | `-p path` | SFTP 路径 |
 | `-t timeout` | 命令超时时间（秒） |
-| `-S password` | sudo 密码 |
+| `--sudo` | 启用 sudo 模式 |
+| `--sudo-password` | sudo 密码 |
+| `--sudo-user` | 以指定用户运行 sudo |
+| `--sudo-login` | sudo login shell（-i） |
 | `--ask-pass` | 交互输入 SSH 密码 |
 | `--ask-sudo-pass` | 交互输入 sudo 密码 |
 

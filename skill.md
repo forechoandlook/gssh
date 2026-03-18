@@ -58,7 +58,13 @@ gssh exec "ls -la"
 gssh exec -t 10 "ls -la"
 
 # sudo 命令
-gssh exec -S password "sudo systemctl restart nginx"
+gssh exec --sudo --sudo-password "password" "sudo systemctl restart nginx"
+
+# sudo 以其他用户运行
+gssh exec --sudo --sudo-password "password" --sudo-user "www-data" "whoami"
+
+# sudo login shell
+gssh exec --sudo --sudo-password "password" --sudo-login "whoami"
 
 # 后台运行（推荐格式）
 gssh exec "nohup python3 app.py > /dev/null 2>&1 &"
@@ -123,7 +129,10 @@ gssh reconnect -s <id>     # 重连
 | `-r`              | 远程端口           |
 | `-R`              | 远程端口转发       |
 | `-put/-get`       | 上传/下载          |
-| `-S`              | sudo 密码          |
+| `--sudo`          | 启用 sudo 模式 |
+| `--sudo-password`  | sudo 密码 |
+| `--sudo-user`      | 以指定用户运行 sudo |
+| `--sudo-login`    | sudo login shell（-i） |
 | `--ask-pass`      | 交互输入 SSH 密码  |
 | `--ask-sudo-pass` | 交互输入 sudo 密码 |
 
