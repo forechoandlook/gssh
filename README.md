@@ -65,6 +65,12 @@ gssh exec "ls -la"
 
 # 指定 session
 gssh exec -s <session_id> "pwd"
+
+# 带超时命令
+gssh exec -t 10 "ls -la"
+
+# sudo 命令
+gssh exec -S password "sudo systemctl restart nginx"
 ```
 
 ### 端口转发
@@ -72,6 +78,15 @@ gssh exec -s <session_id> "pwd"
 ```bash
 # 本地端口转发：本地 8080 -> 远程 80
 gssh forward -l 8080 -r 80
+
+# 远程端口转发：远程 9000 -> 本地 3000
+gssh forward -R -l 9000 -r 3000
+
+# 列出所有端口转发
+gssh forwards
+
+# 关闭端口转发
+gssh forward-close <forward_id>
 ```
 
 ### 文件传输与同步（SFTP/SCP/SYNC）
@@ -129,6 +144,10 @@ gssh reconnect -s <session_id>
 | `-get` | 下载模式（远程 -> 本地） |
 | `-c command` | SFTP 命令（ls/mkdir/rm） |
 | `-p path` | SFTP 路径 |
+| `-t timeout` | 命令超时时间（秒） |
+| `-S password` | sudo 密码 |
+| `--ask-pass` | 交互输入 SSH 密码 |
+| `--ask-sudo-pass` | 交互输入 sudo 密码 |
 
 ## 开发
 

@@ -5,21 +5,32 @@ on:
     branches:
       - main
 
+env:
+  GO_VERSION: '1.21'
+  NODE_VERSION: '20'
+
 jobs:
-  # npm 发布
+  # 发布平台专属二进制包 (@zzzwy/gssh-{os}-{arch})
   publish-npm:
     if: "contains(github.event.head_commit.message, 'publish')"
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux, darwin]
+        arch: [x64, arm64]
+
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.21'
+          go-version: ${{ env.GO_VERSION }}
 
       - name: Get version
         id: version
@@ -29,31 +40,149 @@ jobs:
           echo "Publishing version: $VERSION"
 
       - name: Build
+        env:
+          GOOS: ${{ matrix.platform }}
+          GOARCH: ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
+          CGO_ENABLED: '0'
         run: |
           go build -ldflags="-s -w" -o bin/gssh ./cmd/gssh
 
-      - name: Update package.json version
+      - name: Create platform package
         run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
-          npm version $VERSION --no-git-tag-version
+          PKG_NAME="@zzzwy/gssh-${{ matrix.platform }}-${{ matrix.arch }}"
+          mkdir -p "dist/${PKG_NAME//\//-}"
+          cp bin/gssh "dist/${PKG_NAME//\//-}/gssh"
 
-      - name: Build npm package
-        run: npm pack
+          cat > "dist/${PKG_NAME//\//-}/package.json" << PKGJSON
+          {
+            "name": "${PKG_NAME}",
+            "version": "${{ steps.version.outputs.VERSION }}",
+            "description": "gssh binary for ${{ matrix.platform }}/${{ matrix.arch }}",
+            "os": ["${{ matrix.platform }}"],
+            "cpu": ["${{ matrix.arch }}"],
+            "engines": { "node": ">=14.0.0" },
+            "license": "MIT"
+          }
+          PKGJSON
+
+      - name: Pack platform package
+        run: |
+          PKG_DIR="dist/@zzzwy-gssh-${{ matrix.platform }}-${{ matrix.arch }}"
+          cd "$PKG_DIR" && npm pack
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: ${{ env.NODE_VERSION }}
 
-      - name: Configure npm
+      - name: Publish platform package
         run: |
-          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > .npmrc
-          cat .npmrc
+          PKG_DIR="dist/@zzzwy-gssh-${{ matrix.platform }}-${{ matrix.arch }}"
+          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > "$PKG_DIR/.npmrc"
+          cd "$PKG_DIR" && npm publish --access public
 
-      - name: Publish to npm
-        run: npm publish --access public 
+  # 发布主 @zzzwy/gssh 包 (跨平台重定向)
+  publish-npm-main:
+    if: "contains(github.event.head_commit.message, 'publish')"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    needs: publish-npm
 
-  # GitHub Releases 发布
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get version
+        id: version
+        run: |
+          VERSION=$(echo "${{ github.event.head_commit.message }}" | sed -n 's/.*publish[: ]*\(.*\)/\1/p')
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          echo "Publishing version: $VERSION"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Create main package
+        run: |
+          mkdir -p dist/zzzwy-gssh
+
+          # bin-wrapper.js: auto-installs platform binary then runs it
+          cat > dist/zzzwy-gssh/bin-wrapper.js << 'WRAPPER'
+          #!/usr/bin/env node
+          var path = require('path');
+          var child_process = require('child_process');
+          var os = require('os');
+          var n = process.platform + '-' + process.arch;
+          var name = '@zzzwy/gssh-' + (n === 'darwin-arm64' ? 'darwin-arm64' :
+                                            n === 'darwin-amd64' ? 'darwin-x64' :
+                                            n === 'linux-arm64'  ? 'linux-arm64' :
+                                            'linux-x64');
+
+          // Find npm global prefix (node binary is in npm_prefix/bin/node)
+          var npmPrefix = child_process.execSync('npm config get prefix', { encoding: 'utf8' }).trim();
+          var bin = path.join(npmPrefix, 'lib', 'node_modules', name, 'gssh');
+          var gsshBin = path.join(npmPrefix, 'bin', 'gssh');
+          if (process.platform === 'win32') { bin += '.exe'; gsshBin += '.exe'; }
+
+          function run() {
+            var c = child_process.spawn(bin, process.argv.slice(2), { stdio: 'inherit' });
+            c.on('exit', function(code) { process.exit(code || 0); });
+          }
+
+          // Check if platform binary exists, auto-install if not
+          try { require('fs').accessSync(bin); } catch(e) {
+            console.error('gssh: auto-installing platform binary...');
+            // Remove conflicting symlink/file in global bin
+            try { require('fs').unlinkSync(gsshBin); } catch(_) {}
+            // Use npm pack + tar to bypass npm's bin linking (avoids EEXIST)
+            var tmpDir = path.join(os.tmpdir(), 'gssh-install-' + Date.now());
+            child_process.execSync('mkdir -p ' + tmpDir + ' && cd ' + tmpDir + ' && npm pack ' + name + ' && tar -xzf *.tgz && rm *.tgz', { stdio: 'inherit' });
+            var pkgDir = path.join(tmpDir, 'package');
+            var targetDir = path.join(npmPrefix, 'lib', 'node_modules', name);
+            // Remove old installation if exists
+            try { require('fs').rmSync(targetDir, { recursive: true }); } catch(_) {}
+            require('fs').mkdirSync(path.dirname(targetDir), { recursive: true });
+            require('fs').renameSync(pkgDir, targetDir);
+            // Copy binary to global bin (overwrite this wrapper's symlink)
+            require('fs').copyFileSync(path.join(targetDir, 'gssh'), gsshBin);
+            require('fs').chmodSync(gsshBin, 0o755);
+            require('fs').rmSync(tmpDir, { recursive: true, force: true });
+            console.log('gssh installed to ' + gsshBin);
+          }
+          run();
+          WRAPPER
+
+          # package.json for main redirect package
+          cat > dist/zzzwy-gssh/package.json << PKGJSON
+          {
+            "name": "@zzzwy/gssh",
+            "version": "${{ steps.version.outputs.VERSION }}",
+            "description": "SSH Session Manager for Agents - Stateless SSH client with SFTP support",
+            "os": ["darwin", "linux"],
+            "cpu": ["x64", "arm64"],
+            "engines": { "node": ">=14.0.0" },
+            "preferGlobal": true,
+            "license": "MIT",
+            "bin": {
+              "gssh": "./bin-wrapper.js"
+            }
+          }
+          PKGJSON
+
+          cp README.md dist/zzzwy-gssh/ 2>/dev/null || true
+
+      - name: Pack main package
+        run: |
+          cd dist/zzzwy-gssh && npm pack
+
+      - name: Publish main package
+        run: |
+          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > dist/zzzwy-gssh/.npmrc
+          cd dist/zzzwy-gssh && npm publish --access public
+
   publish-github:
     if: "startsWith(github.ref, 'refs/tags/v')"
     runs-on: ubuntu-latest
@@ -80,12 +209,13 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.21'
+          go-version: ${{ env.GO_VERSION }}
 
       - name: Build
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
         run: |
           EXT=""
           if [ "$GOOS" = "windows" ]; then
@@ -93,7 +223,6 @@ jobs:
           fi
           FILENAME="gssh-${GOOS}-${GOARCH}${EXT}"
           go build -ldflags="-s -w" -o "$FILENAME" ./cmd/gssh
-          echo "$FILENAME" >> artifacts.txt
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2

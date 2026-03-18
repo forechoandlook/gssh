@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -77,6 +78,8 @@ func main() {
 		err = handleSCP(subArgs, socketPath)
 	case "sftp":
 		err = handleSFTP(subArgs, socketPath)
+	case "update":
+		err = handleUpdate()
 	case "help":
 		printUsage()
 	default:
@@ -610,6 +613,20 @@ func handleSFTP(args []string, socketPath string) error {
 	return nil
 }
 
+func handleUpdate() error {
+	fmt.Println("Updating gssh to the latest version...")
+	cmd := exec.Command("npm", "install", "-g", "@zzzwy/gssh@latest")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to update gssh: %w", err)
+	}
+
+	fmt.Println("Update completed successfully.")
+	return nil
+}
+
 func printUsage() {
 	fmt.Printf(`gssh - SSH Session Manager for Agents v%s
 
@@ -628,6 +645,7 @@ Usage:
   gssh sync [-s session_id] -put <local> <remote>
   gssh sync [-s session_id] -get <remote> <local>
   gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
+  gssh update
   gssh -v, --version
 
 Options:

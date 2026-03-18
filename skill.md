@@ -5,17 +5,23 @@ allowed-tools: Read, Write, Glob, Grep, Bash
 triggers:
   - gssh
 ---
-
 ## 安装
 
 ```bash
-npm install -g gssh-agent
+npm install -g @zzzwy/gssh
+
+# 检查更新
+gssh update
 ```
 
 ## 启动
 
 ```bash
-gssh-daemon
+# 放后台启动
+gssh-daemon &
+
+# 使用pm2 管理
+pm2 start gssh-daemon --name gssh   
 ```
 
 ## 连接认证
@@ -30,15 +36,17 @@ gssh connect -u user -h host -i ~/.ssh/id_rsa
 
 ## 核心命令
 
-| 命令 | 说明 |
-|------|------|
-| `connect` | 建立 SSH 连接 |
-| `exec` | 执行命令 |
-| `scp` / `sync` | 文件传输与同步 |
-| `sftp` | SFTP 操作 |
-| `forward` | 端口转发 |
-| `list` | 列出 session |
-| `use` | 切换默认 session |
+| 命令            | 说明             |
+| --------------- | ---------------- |
+| `connect`       | 建立 SSH 连接    |
+| `exec`          | 执行命令         |
+| `scp` / `sync`  | 文件传输与同步   |
+| `sftp`          | SFTP 操作        |
+| `forward`       | 端口转发         |
+| `forwards`      | 列出所有端口转发 |
+| `forward-close` | 关闭端口转发     |
+| `list`          | 列出 session     |
+| `use`           | 切换默认 session |
 
 ## 执行命令
 
@@ -84,6 +92,12 @@ gssh forward -l 8080 -r 80
 
 # 远程转发: remote:9000 -> localhost:3000
 gssh forward -R -l 9000 -r 3000
+
+# 列出所有端口转发
+gssh forwards
+
+# 关闭端口转发
+gssh forward-close <forward_id>
 ```
 
 ## Session 管理
@@ -97,18 +111,23 @@ gssh reconnect -s <id>     # 重连
 
 ## 选项汇总
 
-| 选项 | 说明 |
-|------|------|
-| `-s` | session ID |
-| `-u` | 用户名 |
-| `-h` | 主机地址 |
-| `-p` | 端口（默认 22） |
-| `-P` | SSH 密码 |
-| `-i` | SSH 密钥 |
-| `-l` | 本地端口 |
-| `-r` | 远程端口 |
-| `-R` | 远程端口转发 |
-| `-put/-get` | 上传/下载 |
-| `-S` | sudo 密码 |
-| `--ask-pass` | 交互输入 SSH 密码 |
+| 选项              | 说明               |
+| ----------------- | ------------------ |
+| `-s`              | session ID         |
+| `-u`              | 用户名             |
+| `-h`              | 主机地址           |
+| `-p`              | 端口（默认 22）    |
+| `-P`              | SSH 密码           |
+| `-i`              | SSH 密钥           |
+| `-l`              | 本地端口           |
+| `-r`              | 远程端口           |
+| `-R`              | 远程端口转发       |
+| `-put/-get`       | 上传/下载          |
+| `-S`              | sudo 密码          |
+| `--ask-pass`      | 交互输入 SSH 密码  |
 | `--ask-sudo-pass` | 交互输入 sudo 密码 |
+
+
+## 问题解决
+
+如果forward或者exec卡住，可以重启daemon解决
