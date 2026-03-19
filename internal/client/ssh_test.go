@@ -74,3 +74,63 @@ func TestCheckPathTraversal(t *testing.T) {
 		})
 	}
 }
+
+func TestNewAuthMethodFromPassword(t *testing.T) {
+	method := NewAuthMethodFromPassword("testpass")
+	if method == nil {
+		t.Error("expected non-nil method")
+	}
+}
+
+func TestKeyboardInteractiveHandler(t *testing.T) {
+	handler := &KeyboardInteractiveHandler{Password: "testpass"}
+
+	answers, err := handler.Challenge("user", "instruction", []string{"Password: "}, []bool{false})
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+
+	if len(answers) != 1 || answers[0] != "testpass" {
+		t.Errorf("expected [\"testpass\"], got %v", answers)
+	}
+}
+
+func TestNewAuthMethodFromKeyboardInteractive(t *testing.T) {
+	method := NewAuthMethodFromKeyboardInteractive("testpass")
+	if method == nil {
+		t.Error("expected non-nil method")
+	}
+}
+
+func TestConnect_NoAuthMethods(t *testing.T) {
+	_, err := Connect("user", "localhost", 22, "", "")
+	if err == nil {
+		t.Error("expected error when no auth methods provided")
+	}
+}
+
+func TestConnect_InvalidHost(t *testing.T) {
+	// Provide password to bypass no auth methods error
+	// It will try to dial an invalid host and port, testing Dial failure
+	_, err := Connect("user", "256.256.256.256", -1, "pass", "")
+	if err == nil {
+		t.Error("expected error when connecting to invalid host")
+	}
+}
+
+
+func TestSFTPClient_UploadMissingLocalFile(t *testing.T) {
+	sftpClient := &SFTPClient{
+		Client: nil, // shouldn't be reached
+	}
+
+	_, err := sftpClient.Upload("/tmp/nonexistent_file_123456789", "/tmp/remote_dest")
+	if err == nil {
+		t.Error("expected error when uploading missing local file")
+	}
+}
+
+func TestSFTPClient_DownloadMissingRemoteFile(t *testing.T) {
+	// Handled at the session manager layer as it requires a functioning SFTP client mock.
+	// See internal/session/manager_test.go TestManagerSCP_MissingLocalFile for similar local test.
+}

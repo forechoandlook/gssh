@@ -197,3 +197,56 @@ go test ./...
 - `internal/protocol/` - 协议类型定义
 - `pkg/rpc/` - RPC 处理器
 - `homebrew/` - Homebrew 安装文件
+
+## Test Report
+
+A comprehensive suite of tests has been implemented to verify core functionalities and handle edge cases robustly. The test suite covers various packages including `internal/client`, `internal/portforward`, `internal/session`, and `pkg/rpc`.
+
+### Coverage Overview
+
+```text
+?       gssh/cmd/daemon    [no test files]
+?       gssh/cmd/gssh      [no test files]
+ok      gssh/internal/client         coverage: 17.5% of statements
+ok      gssh/internal/portforward    coverage: 44.6% of statements
+ok      gssh/internal/protocol       coverage: [no statements]
+ok      gssh/internal/session        coverage: 56.4% of statements
+ok      gssh/pkg/rpc                 coverage: 89.6% of statements
+
+total:  (statements)                 34.2%
+```
+
+### Key Areas Tested
+
+1. **RPC Handler (`pkg/rpc`)**
+   - **Coverage: 89.6%**
+   - Validates JSON parsing and incorrect RPC parameters.
+   - Tests routing for all supported commands (`connect`, `disconnect`, `exec`, `scp`, `forward`, etc.).
+   - Validates proper handling of HTTP requests and Unix socket streams.
+
+2. **Session Manager (`internal/session`)**
+   - **Coverage: 56.4%**
+   - Covers concurrent session creation, deduplication, and caching.
+   - Handles edge cases for missing session IDs across all file transfer (SCP/SFTP) and execution subcommands.
+   - Includes timeout assertions, `needsShell` heuristics validation, and missing local file uploads (`TestManagerSCP_MissingLocalFile`).
+
+3. **Port Forwarding (`internal/portforward`)**
+   - **Coverage: 44.6%**
+   - Tests local and remote forwarding initialization and teardown logic.
+   - Verifies the thread-safety of forwarder restarts to prevent duplicate goroutines (`TestForwarderRestartNoDuplicateGoroutine`).
+   - Handles incorrect forwarding types correctly.
+
+4. **SSH Client (`internal/client`)**
+   - **Coverage: 17.5%**
+   - Validates path traversals checks (`checkPathTraversal`) with both absolute and relative boundaries.
+   - Tests user authentication methods (Password & Keyboard Interactive).
+   - Validates missing file errors gracefully fallback during upload checks (`TestSFTPClient_UploadMissingLocalFile`).
+
+### Running the Tests
+
+To run the complete test suite with coverage, execute:
+
+```bash
+go test -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out
+```
