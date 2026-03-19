@@ -481,3 +481,136 @@ func TestManagerExecTimeout(t *testing.T) {
 		t.Errorf("expected to timeout before 3 seconds, elapsed: %v", elapsed)
 	}
 }
+
+func TestManagerSFTP_NoSession(t *testing.T) {
+	manager := NewManager()
+
+	if _, err := manager.SFTPList("invalid", "/tmp"); err == nil {
+		t.Error("expected error for non-existent session in SFTPList")
+	}
+	if err := manager.SFTPMkdir("invalid", "/tmp/newdir"); err == nil {
+		t.Error("expected error for non-existent session in SFTPMkdir")
+	}
+	if err := manager.SFTPRemove("invalid", "/tmp/file"); err == nil {
+		t.Error("expected error for non-existent session in SFTPRemove")
+	}
+	if _, err := manager.SCP("invalid", "src", "dst", true); err == nil {
+		t.Error("expected error for non-existent session in SCP")
+	}
+}
+
+func TestManagerForward_NoSession(t *testing.T) {
+	manager := NewManager()
+
+	if _, err := manager.AddForward("invalid", "local", 8080, 80); err == nil {
+		t.Error("expected error for non-existent session in AddForward")
+	}
+}
+
+func TestManagerForward_ListAndClose(t *testing.T) {
+	manager := NewManager()
+
+	// Close non-existent
+	if err := manager.CloseForward("invalid"); err == nil {
+		t.Error("expected error closing non-existent forward")
+	}
+}
+
+func TestManagerUse_EmptyAndInvalid(t *testing.T) {
+	manager := NewManager()
+
+	if err := manager.Use(""); err == nil {
+		t.Error("expected error for empty session ID in Use")
+	}
+
+	if err := manager.Use("invalid"); err == nil {
+		t.Error("expected error for invalid session ID in Use")
+	}
+}
+
+func TestManagerExec_NoSession(t *testing.T) {
+	manager := NewManager()
+
+	_, err := manager.Exec("", "ls", 10, false, "", "", false)
+	if err == nil {
+		t.Error("expected error for empty session id")
+	}
+
+	_, err = manager.Exec("invalid", "ls", 10, false, "", "", false)
+	if err == nil {
+		t.Error("expected error for non-existent session id")
+	}
+}
+
+func TestManagerReconnect_NoSession(t *testing.T) {
+	manager := NewManager()
+
+	_, err := manager.Reconnect("")
+	if err == nil {
+		t.Error("expected error for empty session id")
+	}
+}
+
+// TestManagerSCP_MissingLocalFile uses a mock missing file locally to test SCP upload error
+func TestManagerSCP_MissingLocalFile(t *testing.T) {
+	manager := NewManager()
+
+	// Hack: inject a valid session but dummy SSHClient will fail on connect if used.
+	// But the missing local file should trigger an error before SSH is even used.
+	manager.sessions["dummy_sess"] = &ManagedSession{
+		ID:        "dummy_sess",
+		Status:    "connected",
+		SSHClient: nil,
+	}
+
+	_, err := manager.SCP("dummy_sess", "/tmp/non_existent_file_9999", "/tmp/dest", true)
+	if err == nil {
+		t.Errorf("expected error when uploading missing local file")
+	}
+}
+
+// TestManagerConcurrentConnectReconnectDisconnect stresses lock acquisition during overlapping connection lifecycles.
+func TestManagerConcurrentConnectReconnectDisconnect(t *testing.T) {
+	host, port, cleanup := startDummySSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+
+	numGoroutines := 15
+	done := make(chan bool)
+
+	// We'll intentionally fire connects, reconnects, and disconnects concurrently
+	// to see if we can trigger a deadlock or data race.
+	for i := 0; i < numGoroutines; i++ {
+		go func(id int) {
+			// Some connect
+			sess, _ := manager.Connect("testuser", host, port, "testpass", "")
+
+			if sess != nil {
+				// Some reconnect
+				if id%2 == 0 {
+					manager.Reconnect(sess.ID)
+				}
+				// Some disconnect
+				if id%3 == 0 {
+					manager.Disconnect(sess.ID)
+				}
+			}
+
+			// And another connect to mess things up
+			manager.Connect("testuser", host, port, "testpass", "")
+
+			done <- true
+		}(i)
+	}
+
+	for i := 0; i < numGoroutines; i++ {
+		<-done
+	}
+
+	// At the end, clean up any remaining
+	sessions := manager.List()
+	for _, s := range sessions {
+		manager.Disconnect(s.ID)
+	}
+}

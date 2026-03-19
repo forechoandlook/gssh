@@ -8,7 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"bytes"
 	"gssh/internal/protocol"
+	"gssh/internal/session"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"time"
 )
 
 func TestHandle_InvalidJSON(t *testing.T) {
@@ -84,4 +91,181 @@ func TestHandleConnectionLargeRequest(t *testing.T) {
 	if resp.ID == nil {
 		t.Error("response should echo back the request ID")
 	}
+}
+
+func TestHandle_InvalidParams(t *testing.T) {
+	handler := NewHandler(session.NewManager())
+
+	methods := []string{
+		"connect", "disconnect", "reconnect", "exec", "use",
+		"forward", "forward_close", "scp", "sftp_list", "sftp_mkdir", "sftp_remove",
+	}
+
+	for _, method := range methods {
+		t.Run(method, func(t *testing.T) {
+			reqStr := fmt.Sprintf(`{"jsonrpc":"2.0","method":"%s","params":123,"id":1}`, method)
+			respBytes, err := handler.Handle([]byte(reqStr))
+			if err != nil {
+				t.Fatalf("Handle error: %v", err)
+			}
+			var resp protocol.Response
+			if err := json.Unmarshal(respBytes, &resp); err != nil {
+				t.Fatalf("Unmarshal error: %v", err)
+			}
+			if resp.Error == nil || resp.Error.Code != -32602 {
+				t.Errorf("expected Invalid params error (-32602), got %v", resp.Error)
+			}
+		})
+	}
+}
+
+func TestHTTPHandler(t *testing.T) {
+	handler := HTTPHandler(session.NewManager())
+
+	t.Run("MethodNotAllowed", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/", nil)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("expected 405 Method Not Allowed, got %d", w.Code)
+		}
+	})
+
+	t.Run("ValidRequest", func(t *testing.T) {
+		reqBody := []byte(`{"jsonrpc":"2.0","method":"list","params":{},"id":1}`)
+		req := httptest.NewRequest("POST", "/", bytes.NewBuffer(reqBody))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("expected 200 OK, got %d", w.Code)
+		}
+		var resp protocol.Response
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Errorf("unmarshal error: %v", err)
+		}
+		if resp.Error != nil {
+			t.Errorf("expected no error, got %v", resp.Error)
+		}
+	})
+}
+
+func TestServeUnixSocket(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "gssh-test-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	socketPath := filepath.Join(tmpDir, "test.sock")
+
+	manager := session.NewManager()
+
+	go func() {
+		// ServeUnixSocket blocks, so run in a goroutine
+		err := ServeUnixSocket(manager, socketPath)
+		if err != nil && !strings.Contains(err.Error(), "use of closed network connection") {
+			// Expected to error out when we remove the directory or close the listener
+			// Not checking directly as we don't have a clean way to close from the test
+		}
+	}()
+
+	// Wait for socket to be created
+	time.Sleep(100 * time.Millisecond)
+
+	conn, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatalf("Dial unix: %v", err)
+	}
+	defer conn.Close()
+
+	reqBody := []byte(`{"jsonrpc":"2.0","method":"list","params":{},"id":1}` + "\n")
+	_, err = conn.Write(reqBody)
+	if err != nil {
+		t.Fatalf("Write error: %v", err)
+	}
+
+	scanner := bufio.NewScanner(conn)
+	if !scanner.Scan() {
+		t.Fatalf("failed to read response")
+	}
+
+	var resp protocol.Response
+	if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal error: %v", err)
+	}
+	if resp.Error != nil {
+		t.Errorf("expected no error, got %v", resp.Error)
+	}
+}
+
+func TestHandle_ValidParams(t *testing.T) {
+	manager := session.NewManager()
+	handler := NewHandler(manager)
+
+	// Since we mock nothing, let's test that proper params unmarshal correctly
+	// and simply return a -32000 code with a sensible message rather than -32602 parse error
+
+	tests := []struct {
+		method      string
+		params      string
+		expectError bool
+	}{
+		{"disconnect", `{"session_id":"123"}`, true},
+		{"reconnect", `{"session_id":"123"}`, true},
+		{"exec", `{"session_id":"123", "command":"ls", "timeout":10}`, true},
+		{"use", `{"session_id":"123"}`, true},
+		{"forward", `{"session_id":"123", "type":"local", "local":8080, "remote":80}`, true},
+		{"forward_close", `{"forward_id":"123"}`, true},
+		{"scp", `{"session_id":"123", "source":"a", "dest":"b", "is_upload":true}`, true},
+		{"sftp_list", `{"session_id":"123", "path":"/"}`, true},
+		{"sftp_mkdir", `{"session_id":"123", "path":"/tmp/a"}`, true},
+		{"sftp_remove", `{"session_id":"123", "path":"/tmp/a"}`, true},
+		{"list", `{}`, false},
+		{"forwards", `{}`, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			reqStr := fmt.Sprintf(`{"jsonrpc":"2.0","method":"%s","params":%s,"id":1}`, tt.method, tt.params)
+			respBytes, err := handler.Handle([]byte(reqStr))
+			if err != nil {
+				t.Fatalf("Handle error: %v", err)
+			}
+			var resp protocol.Response
+			if err := json.Unmarshal(respBytes, &resp); err != nil {
+				t.Fatalf("Unmarshal error: %v", err)
+			}
+
+			if tt.expectError {
+				if resp.Error == nil {
+					t.Errorf("expected error for valid params since not connected")
+				} else if resp.Error.Code == -32602 {
+					t.Errorf("got -32602 (parse error), expected -32000 (app error)")
+				}
+			} else {
+				if resp.Error != nil {
+					t.Errorf("expected no error, got %v", resp.Error)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPHandler_Errors(t *testing.T) {
+	handler := HTTPHandler(session.NewManager())
+
+	t.Run("BadRequestBody", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/", &errReader{})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request, got %d", w.Code)
+		}
+	})
+}
+
+type errReader struct{}
+
+func (e *errReader) Read(p []byte) (n int, err error) {
+	return 0, fmt.Errorf("read error")
 }

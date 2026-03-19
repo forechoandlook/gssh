@@ -19,24 +19,24 @@ import (
 type Manager struct {
 	sessions  map[string]*ManagedSession
 	defaultID string
-	mu         sync.RWMutex
-	forwards   map[string]*portforward.Forwarder
-	forwardMu  sync.RWMutex
+	mu        sync.RWMutex
+	forwards  map[string]*portforward.Forwarder
+	forwardMu sync.RWMutex
 }
 
 // ManagedSession wraps a session with additional state
 type ManagedSession struct {
-	ID                 string
-	Host               string
-	User               string
-	Port               int
-	Status             string
-	Password           string
-	KeyPath            string
-	SSHClient          *client.SSHClient
-	LastCmd            string
-	Forwards           map[string]*portforward.Forwarder
-	mu                 sync.RWMutex
+	ID        string
+	Host      string
+	User      string
+	Port      int
+	Status    string
+	Password  string
+	KeyPath   string
+	SSHClient *client.SSHClient
+	LastCmd   string
+	Forwards  map[string]*portforward.Forwarder
+	mu        sync.RWMutex
 }
 
 // NewManager creates a new session manager

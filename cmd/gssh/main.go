@@ -336,13 +336,13 @@ func handleExec(args []string, socketPath string) error {
 	}
 
 	params := protocol.ExecParams{
-		SessionID:     *sessionID,
-		Command:       command,
-		Timeout:       *timeout,
-		Sudo:          needsSudo,
-		SudoPassword:  *sudoPassword,
-		SudoUser:      *sudoUser,
-		SudoLogin:     *sudoLogin,
+		SessionID:    *sessionID,
+		Command:      command,
+		Timeout:      *timeout,
+		Sudo:         needsSudo,
+		SudoPassword: *sudoPassword,
+		SudoUser:     *sudoUser,
+		SudoLogin:    *sudoLogin,
 	}
 
 	result, err := sendRequest(socketPath, "exec", params)

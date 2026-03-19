@@ -59,3 +59,83 @@ func TestForwarderCloseIdempotent(t *testing.T) {
 	f.Close()
 	f.Close() // must not panic or deadlock
 }
+
+func TestNewForwarder_InvalidType(t *testing.T) {
+	f, err := NewForwarder(nil, "invalid", 8080, 80)
+	if err != nil {
+		t.Errorf("did not expect error, got %v", err)
+	}
+	f.Start() // invalid type does nothing in Start()
+}
+
+func TestForwarderStart_MultipleStarts(t *testing.T) {
+	f, err := NewForwarder(nil, "local", 0, 9999)
+	if err != nil {
+		t.Fatalf("NewForwarder: %v", err)
+	}
+
+	f.Start()
+	f.Start() // should handle gracefully
+
+	f.Close()
+}
+
+func TestForwarderRestart_NotStarted(t *testing.T) {
+	f, err := NewForwarder(nil, "local", 0, 9999)
+	if err != nil {
+		t.Fatalf("NewForwarder: %v", err)
+	}
+
+	// Should handle restarting a forwarder that was never started
+	f.Restart(nil)
+
+	f.Close()
+}
+
+func TestForwarder_RemoteForwardStart(t *testing.T) {
+	// Without real SSH client, startRemoteForward just logs and returns early
+	f, err := NewForwarder(nil, "remote", 8080, 80)
+	if err != nil {
+		t.Fatalf("NewForwarder: %v", err)
+	}
+
+	f.Start()
+
+	// Wait a moment for goroutine to exit due to nil sshClient
+	time.Sleep(10 * time.Millisecond)
+
+	f.Close()
+}
+
+// TestForwarderConcurrentRestartsAndCloses ensures no deadlocks or race conditions
+// when concurrently starting, restarting, and closing forwarders.
+func TestForwarderConcurrentRestartsAndCloses(t *testing.T) {
+	f, err := NewForwarder(nil, "local", 0, 9999)
+	if err != nil {
+		t.Fatalf("NewForwarder: %v", err)
+	}
+
+	numGoroutines := 20
+	done := make(chan bool)
+
+	f.Start()
+
+	for i := 0; i < numGoroutines; i++ {
+		go func(id int) {
+			if id%3 == 0 {
+				f.Restart(nil)
+			} else if id%3 == 1 {
+				f.Start()
+			} else {
+				f.Close()
+			}
+			done <- true
+		}(i)
+	}
+
+	for i := 0; i < numGoroutines; i++ {
+		<-done
+	}
+
+	f.Close()
+}

@@ -18,12 +18,13 @@ type Forwarder struct {
 	LocalPort  int
 	RemotePort int
 
-	sshClient *ssh.Client
-	listener  net.Listener
-	conns     map[net.Conn]bool
-	mu        sync.RWMutex
-	closed    bool
-	wg        sync.WaitGroup
+	sshClient   *ssh.Client
+	listener    net.Listener
+	conns       map[net.Conn]bool
+	mu          sync.RWMutex
+	closed      bool
+	wg          sync.WaitGroup
+	lifecycleMu sync.Mutex
 }
 
 // NewForwarder creates a new port forwarder
@@ -55,6 +56,16 @@ func NewForwarder(sshClient *ssh.Client, forwardType string, localPort, remotePo
 
 // Start starts the port forwarder
 func (f *Forwarder) Start() {
+	f.lifecycleMu.Lock()
+	defer f.lifecycleMu.Unlock()
+
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return
+	}
+	f.mu.Unlock()
+
 	if f.Type == "local" {
 		f.startLocalForward()
 	} else if f.Type == "remote" {
@@ -257,6 +268,9 @@ func (f *Forwarder) startRemoteForward() {
 
 // Close closes the port forwarder
 func (f *Forwarder) Close() {
+	f.lifecycleMu.Lock()
+	defer f.lifecycleMu.Unlock()
+
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
@@ -280,6 +294,9 @@ func (f *Forwarder) Close() {
 // It stops any running goroutines before starting fresh to avoid
 // two goroutines serving the same listener simultaneously.
 func (f *Forwarder) Restart(sshClient *ssh.Client) {
+	f.lifecycleMu.Lock()
+	defer f.lifecycleMu.Unlock()
+
 	// Stop existing goroutines the same way Close() does, but without
 	// the early-return guard so we can restart afterwards.
 	f.mu.Lock()
@@ -315,5 +332,10 @@ func (f *Forwarder) Restart(sshClient *ssh.Client) {
 	// For "remote": listener will be re-initialized inside startRemoteForward.
 	f.mu.Unlock()
 
-	f.Start()
+	// Avoid deadlocking on lifecycleMu since we already hold it
+	if f.Type == "local" {
+		f.startLocalForward()
+	} else if f.Type == "remote" {
+		f.startRemoteForward()
+	}
 }
