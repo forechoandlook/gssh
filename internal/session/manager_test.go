@@ -712,6 +712,43 @@ func TestManager_monitorReconnect_DisconnectDuringReconnect(t *testing.T) {
 	}
 }
 
+func TestManager_LastCmd(t *testing.T) {
+	host, port, commands, cleanup := startCapturingSSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("connect error: %v", err)
+	}
+
+	cmdStr := "echo test_last_cmd"
+
+	// Exec the command
+	_, err = manager.Exec(sess.ID, cmdStr, 5, false, "", "", false)
+	if err != nil {
+		t.Fatalf("exec error: %v", err)
+	}
+
+	// Wait for the command to be captured to ensure execution completes
+	select {
+	case <-commands:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no command captured within 5s")
+	}
+
+	// Verify that LastCmd is properly updated and visible in toProtocolSession
+	sessions := manager.List()
+	if len(sessions) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(sessions))
+	}
+
+	if sessions[0].LastCmd != cmdStr {
+		t.Errorf("expected LastCmd to be %q, got %q", cmdStr, sessions[0].LastCmd)
+	}
+}
+
 func TestManager_CloseForward_Cleanup(t *testing.T) {
 	manager := NewManager()
 

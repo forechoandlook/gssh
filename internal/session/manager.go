@@ -901,5 +901,6 @@ func toProtocolSession(ms *ManagedSession) *protocol.Session {
 		Port:    ms.Port,
 		Status:  ms.Status,
 		KeyPath: ms.KeyPath,
+		LastCmd: ms.LastCmd,
 	}
 }
