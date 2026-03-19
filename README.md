@@ -50,7 +50,7 @@ gssh-daemon &
 ### 连接 SSH（密码认证）
 
 ```bash
-gssh connect -u admin1 -h 192.168.1.1 -P "your-password"
+gssh connect -u admin1 -h 192.168.1.1 -p port -P "your-password"
 ```
 
 ### 连接 SSH（密钥认证）
@@ -139,27 +139,27 @@ gssh reconnect -s <session_id>
 
 ## 命令行选项
 
-| 选项 | 说明 |
-|------|------|
-| `-socket path` | Unix socket 路径（默认：/tmp/gssh.sock） |
-| `-s session_id` | Session ID |
-| `-u user` | 用户名 |
-| `-h host` | 主机地址 |
-| `-p port` | 端口（默认：22） |
-| `-P password` | SSH 密码 |
-| `-i key_path` | SSH 密钥路径 |
-| `-l local` | 本地端口 |
-| `-r remote` | 远程端口 |
-| `-R` | 远程端口转发 |
-| `-put` | 上传模式（本地 -> 远程） |
-| `-get` | 下载模式（远程 -> 本地） |
-| `-c command` | SFTP 命令（ls/mkdir/rm） |
-| `-p path` | SFTP 路径（仅 sftp 子命令） |
-| `-t timeout` | 命令超时时间（秒） |
-| `--sudo` | 启用 sudo 模式 |
-| `--sudo-password` | sudo 密码 |
-| `--sudo-user` | 以指定用户运行 sudo |
-| `--sudo-login` | sudo login shell（-i） |
+| 选项              | 说明                                     |
+| ----------------- | ---------------------------------------- |
+| `-socket path`    | Unix socket 路径（默认：/tmp/gssh.sock） |
+| `-s session_id`   | Session ID                               |
+| `-u user`         | 用户名                                   |
+| `-h host`         | 主机地址                                 |
+| `-p port`         | 端口（默认：22）                         |
+| `-P password`     | SSH 密码                                 |
+| `-i key_path`     | SSH 密钥路径                             |
+| `-l local`        | 本地端口                                 |
+| `-r remote`       | 远程端口                                 |
+| `-R`              | 远程端口转发                             |
+| `-put`            | 上传模式（本地 -> 远程）                 |
+| `-get`            | 下载模式（远程 -> 本地）                 |
+| `-c command`      | SFTP 命令（ls/mkdir/rm）                 |
+| `-p path`         | SFTP 路径（仅 sftp 子命令）              |
+| `-t timeout`      | 命令超时时间（秒）                       |
+| `--sudo`          | 启用 sudo 模式                           |
+| `--sudo-password` | sudo 密码                                |
+| `--sudo-user`     | 以指定用户运行 sudo                      |
+| `--sudo-login`    | sudo login shell（-i）                   |
 
 ## 限制与注意事项
 

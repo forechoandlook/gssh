@@ -2,16 +2,16 @@
 name: use-gssh
 description: "Manage SSH sessions with gssh CLI for agents"
 allowed-tools: Read, Write, Glob, Grep, Bash
-triggers:
-  - gssh
+version: 1.0.0
 ---
-
 **设计原则：完全非交互、纯脚本化。所有密码和参数通过命令行传递，不支持交互式操作。**
 
 ## 安装
 
 ```bash
 npm install -g @zzzwy/gssh
+# 更新
+gssh update
 ```
 
 ## 启动
@@ -28,7 +28,7 @@ pm2 start gssh-daemon --name gssh
 
 ```bash
 # 使用密码
-gssh connect -u user -h host -P "password"
+gssh connect -u user -h host -p port -P "password"
 
 # SSH 密钥
 gssh connect -u user -h host -i ~/.ssh/id_ed25519
@@ -60,6 +60,9 @@ gssh exec -s <session_id> "pwd"
 # 带超时命令（秒）
 gssh exec -t 10 "ls -la"
 
+# 后台运行（推荐格式）
+gssh exec "nohup python3 app.py > /dev/null 2>&1 &"
+
 # sudo 命令
 gssh exec --sudo --sudo-password "your-password" "sudo systemctl restart nginx"
 
@@ -68,9 +71,6 @@ gssh exec --sudo --sudo-password "your-password" --sudo-user "www-data" "whoami"
 
 # sudo login shell
 gssh exec --sudo --sudo-password "your-password" --sudo-login "whoami"
-
-# 后台运行（推荐格式）
-gssh exec "nohup python3 app.py > /dev/null 2>&1 &"
 ```
 
 ## 文件传输
@@ -117,23 +117,23 @@ gssh reconnect -s <id>     # 重连
 
 ## 选项汇总
 
-| 选项 | 说明 |
-|------|------|
-| `-s` | session ID |
-| `-u` | 用户名 |
-| `-h` | 主机地址 |
-| `-p` | 端口（默认 22） |
-| `-P` | SSH 密码 |
-| `-i` | SSH 密钥 |
-| `-l` | 本地端口 |
-| `-r` | 远程端口 |
-| `-R` | 远程端口转发 |
-| `-put/-get` | 上传/下载 |
-| `-t` | 超时（秒） |
-| `--sudo` | 启用 sudo 模式 |
-| `--sudo-password` | sudo 密码 |
-| `--sudo-user` | 以指定用户运行 sudo |
-| `--sudo-login` | sudo login shell（-i） |
+| 选项              | 说明                   |
+| ----------------- | ---------------------- |
+| `-s`              | session ID             |
+| `-u`              | 用户名                 |
+| `-h`              | 主机地址               |
+| `-p`              | 端口（默认 22）        |
+| `-P`              | SSH 密码               |
+| `-i`              | SSH 密钥               |
+| `-l`              | 本地端口               |
+| `-r`              | 远程端口               |
+| `-R`              | 远程端口转发           |
+| `-put/-get`       | 上传/下载              |
+| `-t`              | 超时（秒）             |
+| `--sudo`          | 启用 sudo 模式         |
+| `--sudo-password` | sudo 密码              |
+| `--sudo-user`     | 以指定用户运行 sudo    |
+| `--sudo-login`    | sudo login shell（-i） |
 
 ## 限制与注意事项
 
