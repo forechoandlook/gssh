@@ -172,6 +172,11 @@ func ServeTCP(manager *session.Manager, addr string) error {
 	return serve(manager, listener)
 }
 
+// serveTCPListener allows testing to pass a listener directly so it can be closed.
+func serveTCPListener(manager *session.Manager, listener net.Listener) error {
+	return serve(manager, listener)
+}
+
 func serve(manager *session.Manager, listener net.Listener) error {
 	handler := NewHandler(manager)
 	log.Printf("RPC server listening on %s", listener.Addr())

@@ -88,7 +88,12 @@ func startDummySSHServer(t *testing.T) (string, int, func()) {
 					go func() {
 						defer channel.Close()
 						for req := range requests {
-							if req.Type == "exec" {
+							if req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp" {
+								if req.WantReply {
+									req.Reply(false, nil)
+								}
+								return
+							} else if req.Type == "exec" {
 								// Mock command execution
 								if req.WantReply {
 									req.Reply(true, nil)
@@ -398,7 +403,12 @@ func startCapturingSSHServer(t *testing.T) (string, int, <-chan string, func()) 
 					go func() {
 						defer channel.Close()
 						for req := range requests {
-							if req.Type == "exec" {
+							if req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp" {
+								if req.WantReply {
+									req.Reply(false, nil)
+								}
+								return
+							} else if req.Type == "exec" {
 								if req.WantReply {
 									req.Reply(true, nil)
 								}
@@ -782,5 +792,102 @@ func TestManager_CloseForward_Cleanup(t *testing.T) {
 
 	if ok {
 		t.Errorf("forwarder was not removed from session's Forwards map")
+	}
+}
+
+// Add simple test cases for AddForward with a connected session
+func TestManagerAddForward(t *testing.T) {
+	host, port, cleanup := startDummySSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("expected successful connection, got error: %v", err)
+	}
+
+	// Should not error since session exists and is connected
+	forward, err := manager.AddForward(sess.ID, "local", 0, 8080)
+	if err != nil {
+		t.Fatalf("AddForward error: %v", err)
+	}
+	if forward == nil {
+		t.Fatalf("Expected forward to be non-nil")
+	}
+
+	if forward.Type != "local" {
+		t.Errorf("Expected forward type 'local', got %s", forward.Type)
+	}
+}
+
+// Add simple test cases for SFTP methods failing on a mock server
+func TestManagerSFTPMethodsWithConnectedSession(t *testing.T) {
+	host, port, cleanup := startDummySSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("expected successful connection, got error: %v", err)
+	}
+
+	// Our mock dummy server does NOT support SFTP, so all these should fail specifically with a "failed to create SFTP client" error, which gives us coverage on the success path right up until sftpClient creation.
+
+	_, err = manager.SFTPList(sess.ID, "/tmp")
+	if err == nil {
+		t.Errorf("expected error for SFTPList due to unsupported subsystem")
+	}
+
+	err = manager.SFTPMkdir(sess.ID, "/tmp/dir")
+	if err == nil {
+		t.Errorf("expected error for SFTPMkdir due to unsupported subsystem")
+	}
+
+	err = manager.SFTPRemove(sess.ID, "/tmp/file")
+	if err == nil {
+		t.Errorf("expected error for SFTPRemove due to unsupported subsystem")
+	}
+
+	// Also test SCP failure due to SFTP client creation failure
+	_, err = manager.SCP(sess.ID, "/tmp/source", "/tmp/dest", true)
+	if err == nil {
+		t.Errorf("expected error for SCP due to unsupported subsystem")
+	}
+}
+
+func TestManagerSessionNotConnected(t *testing.T) {
+	manager := NewManager()
+
+	manager.mu.Lock()
+	manager.sessions["dummy"] = &ManagedSession{
+		ID:        "dummy",
+		Status:    "offline",
+		SSHClient: nil,
+	}
+	manager.mu.Unlock()
+
+	_, err := manager.AddForward("dummy", "local", 0, 8080)
+	if err == nil {
+		t.Errorf("expected error for AddForward with disconnected session")
+	}
+
+	_, err = manager.SFTPList("dummy", "/tmp")
+	if err == nil {
+		t.Errorf("expected error for SFTPList with disconnected session")
+	}
+
+	err = manager.SFTPMkdir("dummy", "/tmp/dir")
+	if err == nil {
+		t.Errorf("expected error for SFTPMkdir with disconnected session")
+	}
+
+	err = manager.SFTPRemove("dummy", "/tmp/file")
+	if err == nil {
+		t.Errorf("expected error for SFTPRemove with disconnected session")
+	}
+
+	_, err = manager.SCP("dummy", "/tmp/source", "/tmp/dest", true)
+	if err == nil {
+		t.Errorf("expected error for SCP with disconnected session")
 	}
 }
