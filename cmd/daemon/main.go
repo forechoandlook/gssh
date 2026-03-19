@@ -14,7 +14,7 @@ import (
 
 var version = "dev"
 
-var socketPath string
+var listenAddr string
 
 func main() {
 	// Check for version flag before flag parsing
@@ -23,20 +23,22 @@ func main() {
 		os.Exit(0)
 	}
 
-	flag.StringVar(&socketPath, "socket", "/tmp/gssh.sock", "Unix socket path")
+	flag.StringVar(&listenAddr, "addr", "127.0.0.1:7272", "TCP listen address")
+	// Keep -socket as an alias for backward compatibility
+	flag.StringVar(&listenAddr, "socket", "127.0.0.1:7272", "TCP listen address (alias for -addr)")
 	flag.Parse()
 
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 	log.SetOutput(os.Stderr)
 
-	log.Printf("Starting gssh daemon on %s", socketPath)
+	log.Printf("Starting gssh daemon on %s", listenAddr)
 
 	// Create session manager
 	manager := session.NewManager()
 
 	// Start RPC server
 	go func() {
-		if err := rpc.ServeUnixSocket(manager, socketPath); err != nil {
+		if err := rpc.ServeTCP(manager, listenAddr); err != nil {
 			log.Printf("RPC server error: %v", err)
 			os.Exit(1)
 		}
@@ -48,5 +50,4 @@ func main() {
 	<-sigCh
 
 	log.Println("Shutting down...")
-	os.Remove(socketPath)
 }

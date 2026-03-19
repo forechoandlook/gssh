@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	socketPath = "/tmp/gssh.sock"
+	socketPath = "127.0.0.1:7272"
 	version    = "dev"
 )
 
@@ -26,7 +26,7 @@ func main() {
 	// Parse global -socket flag first
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
-		if args[i] == "-socket" && i+1 < len(args) {
+		if (args[i] == "-socket" || args[i] == "-addr") && i+1 < len(args) {
 			socketPath = args[i+1]
 			args = append(args[:i], args[i+2:]...)
 			i--
@@ -136,7 +136,7 @@ func readPassphrase() (string, error) {
 }
 
 func sendRequest(socketPath, method string, params interface{}) ([]byte, error) {
-	conn, err := net.Dial("unix", socketPath)
+	conn, err := net.Dial("tcp", socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to daemon: %w", err)
 	}

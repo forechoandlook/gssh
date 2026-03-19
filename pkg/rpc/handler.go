@@ -150,30 +150,37 @@ func (h *Handler) errorResponse(id interface{}, code int, message string) ([]byt
 	return json.Marshal(resp)
 }
 
-// ServeUnixSocket starts the RPC server on a Unix socket
+// ServeUnixSocket starts the RPC server on a Unix socket.
+// Deprecated: use ServeTCP for cross-platform support.
 func ServeUnixSocket(manager *session.Manager, socketPath string) error {
-	// Remove existing socket file
 	os.Remove(socketPath)
-
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		return fmt.Errorf("failed to listen on socket: %w", err)
 	}
-
-	// Set socket permissions
 	os.Chmod(socketPath, 0700)
+	return serve(manager, listener)
+}
 
+// ServeTCP starts the RPC server on a TCP address (e.g. "127.0.0.1:7272").
+// Works on all platforms including Windows.
+func ServeTCP(manager *session.Manager, addr string) error {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+	}
+	return serve(manager, listener)
+}
+
+func serve(manager *session.Manager, listener net.Listener) error {
 	handler := NewHandler(manager)
-
-	log.Printf("RPC server listening on %s", socketPath)
-
+	log.Printf("RPC server listening on %s", listener.Addr())
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Printf("Accept error: %v", err)
 			continue
 		}
-
 		go handleConnection(conn, handler)
 	}
 }
