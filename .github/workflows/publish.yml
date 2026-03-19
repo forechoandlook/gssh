@@ -20,8 +20,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux, darwin]
-        arch: [x64, arm64]
+        include:
+          - platform: linux
+            arch: x64
+            goos: linux
+            goarch: amd64
+            ext: ""
+          - platform: linux
+            arch: arm64
+            goos: linux
+            goarch: arm64
+            ext: ""
+          - platform: darwin
+            arch: x64
+            goos: darwin
+            goarch: amd64
+            ext: ""
+          - platform: darwin
+            arch: arm64
+            goos: darwin
+            goarch: arm64
+            ext: ""
+          - platform: win32
+            arch: x64
+            goos: windows
+            goarch: amd64
+            ext: ".exe"
 
     steps:
       - uses: actions/checkout@v4
@@ -40,21 +64,22 @@ jobs:
 
       - name: Build
         env:
-          GOOS: ${{ matrix.platform }}
-          GOARCH: ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: '0'
         run: |
-          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o bin/gssh ./cmd/gssh
-          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o bin/gssh-daemon ./cmd/daemon
+          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o "bin/gssh${{ matrix.ext }}" ./cmd/gssh
+          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o "bin/gssh-daemon${{ matrix.ext }}" ./cmd/daemon
 
       - name: Create platform package
         run: |
           PKG_NAME="@zzzwy/gssh-${{ matrix.platform }}-${{ matrix.arch }}"
-          mkdir -p "dist/${PKG_NAME//\//-}"
-          cp bin/gssh "dist/${PKG_NAME//\//-}/gssh"
-          cp bin/gssh-daemon "dist/${PKG_NAME//\//-}/gssh-daemon"
+          PKG_DIR="dist/${PKG_NAME//\//-}"
+          mkdir -p "$PKG_DIR"
+          cp "bin/gssh${{ matrix.ext }}" "$PKG_DIR/gssh${{ matrix.ext }}"
+          cp "bin/gssh-daemon${{ matrix.ext }}" "$PKG_DIR/gssh-daemon${{ matrix.ext }}"
 
-          cat > "dist/${PKG_NAME//\//-}/package.json" << PKGJSON
+          cat > "$PKG_DIR/package.json" << PKGJSON
           {
             "name": "${PKG_NAME}",
             "version": "${{ steps.version.outputs.VERSION }}",
@@ -109,53 +134,108 @@ jobs:
         run: |
           mkdir -p dist/zzzwy-gssh
 
-          # bin-wrapper.js: auto-installs platform binary + daemon, then starts daemon and runs gssh
-          cat > dist/zzzwy-gssh/bin-wrapper.js << 'WRAPPER'
-          #!/usr/bin/env node
+          # resolve-platform-pkg.js: shared helper to locate the platform binary dir
+          cat > dist/zzzwy-gssh/resolve-platform-pkg.js << 'RESOLVE'
           var path = require('path');
           var child_process = require('child_process');
           var os = require('os');
-          var n = process.platform + '-' + process.arch;
-          var name = '@zzzwy/gssh-' + (n === 'darwin-arm64' ? 'darwin-arm64' :
-                                            n === 'darwin-amd64' ? 'darwin-x64' :
-                                            n === 'linux-arm64'  ? 'linux-arm64' :
-                                            'linux-x64');
 
-          var npmPrefix = child_process.execSync('npm config get prefix', { encoding: 'utf8' }).trim();
-          var pkgDir = path.join(npmPrefix, 'lib', 'node_modules', name);
-          var bin = path.join(pkgDir, 'gssh');
-          var daemonBin = path.join(pkgDir, 'gssh-daemon');
-          var gsshBin = path.join(npmPrefix, 'bin', 'gssh');
-          var socketPath = '/tmp/gssh.sock';
-          if (process.platform === 'win32') { bin += '.exe'; daemonBin += '.exe'; gsshBin += '.exe'; }
+          function resolvePlatformPkg() {
+            var p = process.platform; // 'darwin', 'linux', 'win32'
+            var a = process.arch;     // 'x64', 'arm64'
+            var plat = p === 'win32' ? 'win32' : p; // future-proofing
+            var arch = a;             // npm uses 'x64'/'arm64' directly
+            var name = '@zzzwy/gssh-' + plat + '-' + arch;
+            var npmPrefix = child_process.execSync('npm config get prefix', { encoding: 'utf8' }).trim();
+            var pkgDir = path.join(npmPrefix, 'lib', 'node_modules', name);
+            var ext = process.platform === 'win32' ? '.exe' : '';
+            return {
+              name: name,
+              pkgDir: pkgDir,
+              bin: path.join(pkgDir, 'gssh' + ext),
+              daemonBin: path.join(pkgDir, 'gssh-daemon' + ext),
+              npmPrefix: npmPrefix,
+              ext: ext,
+            };
+          }
+
+          module.exports = resolvePlatformPkg;
+          RESOLVE
+
+          # bin-wrapper.js: auto-installs platform binary, ensures daemon is running, then runs gssh
+          cat > dist/zzzwy-gssh/bin-wrapper.js << 'WRAPPER'
+          #!/usr/bin/env node
+          var net = require('net');
+          var path = require('path');
+          var fs = require('fs');
+          var child_process = require('child_process');
+          var os = require('os');
+          var resolvePlatformPkg = require('./resolve-platform-pkg.js');
+
+          var DAEMON_HOST = '127.0.0.1';
+          var DAEMON_PORT = 7272;
+          var DAEMON_ADDR = DAEMON_HOST + ':' + DAEMON_PORT;
+
+          var pkg = resolvePlatformPkg();
 
           // Auto-install platform package if not present
-          try { require('fs').accessSync(bin); } catch(e) {
-            console.error('gssh: auto-installing platform binary...');
-            try { require('fs').unlinkSync(gsshBin); } catch(_) {}
+          if (!fs.existsSync(pkg.bin)) {
+            console.error('gssh: auto-installing platform binary (' + pkg.name + ')...');
+            var gsshBin = path.join(pkg.npmPrefix, 'bin', 'gssh' + pkg.ext);
+            var daemonSymlink = path.join(pkg.npmPrefix, 'bin', 'gssh-daemon' + pkg.ext);
+            try { fs.unlinkSync(gsshBin); } catch(_) {}
             var tmpDir = path.join(os.tmpdir(), 'gssh-install-' + Date.now());
-            child_process.execSync('mkdir -p ' + tmpDir + ' && cd ' + tmpDir + ' && npm pack ' + name + ' && tar -xzf *.tgz && rm *.tgz', { stdio: 'inherit' });
+            child_process.execSync(
+              'mkdir -p ' + tmpDir + ' && cd ' + tmpDir +
+              ' && npm pack ' + pkg.name + ' && tar -xzf *.tgz && rm *.tgz',
+              { stdio: 'inherit' }
+            );
             var extracted = path.join(tmpDir, 'package');
-            try { require('fs').rmSync(pkgDir, { recursive: true }); } catch(_) {}
-            require('fs').mkdirSync(path.dirname(pkgDir), { recursive: true });
-            require('fs').renameSync(extracted, pkgDir);
-            require('fs').copyFileSync(path.join(pkgDir, 'gssh'), gsshBin);
-            require('fs').chmodSync(gsshBin, 0o755);
-            require('fs').rmSync(tmpDir, { recursive: true, force: true });
-            console.log('gssh installed to ' + gsshBin);
+            try { fs.rmSync(pkg.pkgDir, { recursive: true }); } catch(_) {}
+            fs.mkdirSync(path.dirname(pkg.pkgDir), { recursive: true });
+            fs.renameSync(extracted, pkg.pkgDir);
+            // Expose gssh-daemon in PATH so users can run it directly (e.g. pm2 start gssh-daemon)
+            try { fs.unlinkSync(daemonSymlink); } catch(_) {}
+            fs.copyFileSync(pkg.daemonBin, daemonSymlink);
+            fs.chmodSync(daemonSymlink, 0o755);
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+            console.log('gssh installed');
           }
 
-          // Auto-start daemon if not running
-          try { require('fs').accessSync(socketPath); } catch(e) {
-            console.error('gssh: starting daemon...');
-            child_process.spawn(daemonBin, ['-socket', socketPath], { stdio: 'ignore', detached: true, shell: false }).unref();
-            require('fs').chmodSync(socketPath, '0600');
-            require('child_process').execSync('sleep 1');
-          }
+          // Check if daemon is running, start it if not, then exec gssh
+          var client = net.createConnection({ host: DAEMON_HOST, port: DAEMON_PORT });
+          client.setTimeout(500);
+          var daemonRunning = false;
+          client.on('connect', function() { daemonRunning = true; client.destroy(); });
+          client.on('error', function() {});
+          client.on('timeout', function() { client.destroy(); });
+          client.on('close', function() {
+            if (!daemonRunning) {
+              console.error('gssh: starting daemon on ' + DAEMON_ADDR + '...');
+              child_process.spawn(pkg.daemonBin, ['-addr', DAEMON_ADDR], {
+                stdio: 'ignore', detached: true, shell: false
+              }).unref();
+              setTimeout(runGssh, 800);
+            } else {
+              runGssh();
+            }
+          });
 
-          var c = child_process.spawn(bin, ['-socket', socketPath].concat(process.argv.slice(2)), { stdio: 'inherit' });
-          c.on('exit', function(code) { process.exit(code || 0); });
+          function runGssh() {
+            var c = child_process.spawn(pkg.bin, ['-addr', DAEMON_ADDR].concat(process.argv.slice(2)), { stdio: 'inherit' });
+            c.on('exit', function(code) { process.exit(code || 0); });
+          }
           WRAPPER
+
+          # daemon-wrapper.js: thin wrapper so `gssh-daemon` works as a named command
+          cat > dist/zzzwy-gssh/daemon-wrapper.js << 'DWRAPPER'
+          #!/usr/bin/env node
+          var child_process = require('child_process');
+          var resolvePlatformPkg = require('./resolve-platform-pkg.js');
+          var pkg = resolvePlatformPkg();
+          var c = child_process.spawn(pkg.daemonBin, process.argv.slice(2), { stdio: 'inherit' });
+          c.on('exit', function(code) { process.exit(code || 0); });
+          DWRAPPER
 
           # package.json for main redirect package
           cat > dist/zzzwy-gssh/package.json << PKGJSON
@@ -163,13 +243,14 @@ jobs:
             "name": "@zzzwy/gssh",
             "version": "${{ steps.version.outputs.VERSION }}",
             "description": "SSH Session Manager for Agents - Stateless SSH client with SFTP support",
-            "os": ["darwin", "linux"],
+            "os": ["darwin", "linux", "win32"],
             "cpu": ["x64", "arm64"],
             "engines": { "node": ">=14.0.0" },
             "preferGlobal": true,
             "license": "MIT",
             "bin": {
-              "gssh": "./bin-wrapper.js"
+              "gssh": "./bin-wrapper.js",
+              "gssh-daemon": "./daemon-wrapper.js"
             }
           }
           PKGJSON
