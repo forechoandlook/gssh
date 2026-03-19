@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -340,6 +341,112 @@ func TestManagerConcurrentConnect(t *testing.T) {
 	sessions := manager.List()
 	if len(sessions) != 1 {
 		t.Errorf("expected exactly 1 session, got %d", len(sessions))
+	}
+}
+
+// startCapturingSSHServer is like startDummySSHServer but sends each exec
+// command string to the returned channel so tests can inspect it.
+func startCapturingSSHServer(t *testing.T) (string, int, <-chan string, func()) {
+	t.Helper()
+
+	config := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == "testuser" && string(pass) == "testpass" {
+				return nil, nil
+			}
+			return nil, ssh.ErrNoAuth
+		},
+	}
+	signer, err := generatePrivateKey()
+	if err != nil {
+		t.Fatalf("generatePrivateKey: %v", err)
+	}
+	config.AddHostKey(signer)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	host, portStr, _ := net.SplitHostPort(listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	cmdChan := make(chan string, 20)
+
+	go func() {
+		for {
+			nConn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				serverConn, chans, reqs, err := ssh.NewServerConn(nConn, config)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for newChannel := range chans {
+					if newChannel.ChannelType() != "session" {
+						newChannel.Reject(ssh.UnknownChannelType, "unknown")
+						continue
+					}
+					channel, requests, err := newChannel.Accept()
+					if err != nil {
+						continue
+					}
+					go func() {
+						defer channel.Close()
+						for req := range requests {
+							if req.Type == "exec" {
+								if req.WantReply {
+									req.Reply(true, nil)
+								}
+								if len(req.Payload) > 4 {
+									cmdChan <- string(req.Payload[4:])
+								}
+								channel.Write([]byte("output"))
+								channel.SendRequest("exit-status", false, ssh.Marshal(struct{ uint32 }{0}))
+								return
+							}
+						}
+					}()
+				}
+				_ = serverConn
+			}()
+		}
+	}()
+
+	return host, port, cmdChan, func() { listener.Close() }
+}
+
+// TestManagerExecSudoCommandNotDoubleWrapped verifies that a command requiring
+// shell wrapping is wrapped exactly once before being passed to sudo, not twice.
+// The old execSudo re-ran needsShell() on an already-wrapped command and wrapped again.
+func TestManagerExecSudoCommandNotDoubleWrapped(t *testing.T) {
+	host, port, commands, cleanup := startCapturingSSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	// Command with pipe — needsShell() returns true, so Exec() wraps it in /bin/sh -c.
+	// execSudo must NOT wrap it a second time.
+	cmd := "echo hello | grep hello"
+	_, _ = manager.Exec(sess.ID, cmd, 5, true, "sudopass", "", false)
+
+	select {
+	case actual := <-commands:
+		// With password, expected shape:
+		//   /bin/sh -c "echo 'sudopass' | sudo -S /bin/sh -c \"echo hello | grep hello\""
+		// That is exactly 2 occurrences of "/bin/sh -c".
+		// The old bug produced 3 (an extra layer from the re-wrap in execSudo).
+		count := strings.Count(actual, "/bin/sh -c")
+		if count > 2 {
+			t.Errorf("command was double-wrapped: found %d '/bin/sh -c' occurrences, want ≤ 2\ngot: %s", count, actual)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no command captured within 5s")
 	}
 }
 
