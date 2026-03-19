@@ -528,7 +528,6 @@ func TestManagerUse_EmptyAndInvalid(t *testing.T) {
 	}
 }
 
-
 func TestManagerExec_NoSession(t *testing.T) {
 	manager := NewManager()
 
@@ -552,8 +551,6 @@ func TestManagerReconnect_NoSession(t *testing.T) {
 	}
 }
 
-
-
 // TestManagerSCP_MissingLocalFile uses a mock missing file locally to test SCP upload error
 func TestManagerSCP_MissingLocalFile(t *testing.T) {
 	manager := NewManager()
@@ -571,7 +568,6 @@ func TestManagerSCP_MissingLocalFile(t *testing.T) {
 		t.Errorf("expected error when uploading missing local file")
 	}
 }
-
 
 // TestManagerConcurrentConnectReconnectDisconnect stresses lock acquisition during overlapping connection lifecycles.
 func TestManagerConcurrentConnectReconnectDisconnect(t *testing.T) {

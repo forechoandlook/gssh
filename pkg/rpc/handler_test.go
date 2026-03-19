@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"bytes"
 	"gssh/internal/protocol"
 	"gssh/internal/session"
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -92,7 +92,6 @@ func TestHandleConnectionLargeRequest(t *testing.T) {
 		t.Error("response should echo back the request ID")
 	}
 }
-
 
 func TestHandle_InvalidParams(t *testing.T) {
 	handler := NewHandler(session.NewManager())
@@ -207,8 +206,8 @@ func TestHandle_ValidParams(t *testing.T) {
 	// and simply return a -32000 code with a sensible message rather than -32602 parse error
 
 	tests := []struct {
-		method string
-		params string
+		method      string
+		params      string
 		expectError bool
 	}{
 		{"disconnect", `{"session_id":"123"}`, true},
@@ -266,6 +265,7 @@ func TestHTTPHandler_Errors(t *testing.T) {
 }
 
 type errReader struct{}
+
 func (e *errReader) Read(p []byte) (n int, err error) {
 	return 0, fmt.Errorf("read error")
 }

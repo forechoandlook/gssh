@@ -92,7 +92,6 @@ func TestForwarderRestart_NotStarted(t *testing.T) {
 	f.Close()
 }
 
-
 func TestForwarder_RemoteForwardStart(t *testing.T) {
 	// Without real SSH client, startRemoteForward just logs and returns early
 	f, err := NewForwarder(nil, "remote", 8080, 80)
@@ -107,7 +106,6 @@ func TestForwarder_RemoteForwardStart(t *testing.T) {
 
 	f.Close()
 }
-
 
 // TestForwarderConcurrentRestartsAndCloses ensures no deadlocks or race conditions
 // when concurrently starting, restarting, and closing forwarders.

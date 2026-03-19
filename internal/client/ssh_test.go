@@ -118,7 +118,6 @@ func TestConnect_InvalidHost(t *testing.T) {
 	}
 }
 
-
 func TestSFTPClient_UploadMissingLocalFile(t *testing.T) {
 	sftpClient := &SFTPClient{
 		Client: nil, // shouldn't be reached
