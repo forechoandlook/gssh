@@ -190,9 +190,7 @@ jobs:
 
           if (needsInstall()) {
             console.error('gssh: installing platform binary ' + pkg.name + '@' + expectedVersion + '...');
-            var gsshBin = path.join(pkg.npmPrefix, 'bin', 'gssh' + pkg.ext);
             var daemonSymlink = path.join(pkg.npmPrefix, 'bin', 'gssh-daemon' + pkg.ext);
-            try { fs.unlinkSync(gsshBin); } catch(_) {}
             var tmpDir = path.join(os.tmpdir(), 'gssh-install-' + Date.now());
             child_process.execSync(
               'mkdir -p ' + tmpDir + ' && cd ' + tmpDir +
