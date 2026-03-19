@@ -307,13 +307,14 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 	}
 
 	ms.mu.RLock()
-	if ms.SSHClient == nil {
-		ms.mu.RUnlock()
-		return nil, fmt.Errorf("session not connected")
-	}
+	sshClient := ms.SSHClient
 	ms.mu.RUnlock()
 
-	session, err := ms.SSHClient.Client.NewSession()
+	if sshClient == nil {
+		return nil, fmt.Errorf("session not connected")
+	}
+
+	session, err := sshClient.Client.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
@@ -796,10 +797,18 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 
 		isAlive := false
 		if sshClient != nil && sshClient.Client != nil {
-			// Try to send a keepalive request
-			_, _, err := sshClient.Client.SendRequest("keepalive@gssh", true, nil)
-			if err == nil {
-				isAlive = true
+			// SendRequest with wantReply=true can block indefinitely on a dead
+			// TCP connection (no RST received). Run it in a goroutine and treat
+			// no-response-within-5s the same as an error.
+			aliveCh := make(chan bool, 1)
+			go func() {
+				_, _, err := sshClient.Client.SendRequest("keepalive@gssh", true, nil)
+				aliveCh <- (err == nil)
+			}()
+			select {
+			case isAlive = <-aliveCh:
+			case <-time.After(5 * time.Second):
+				// No reply — treat connection as dead.
 			}
 		}
 
@@ -839,10 +848,15 @@ func (m *Manager) restoreForwards(ms *ManagedSession) {
 	for k, v := range ms.Forwards {
 		forwards[k] = v
 	}
+	sshClient := ms.SSHClient
 	ms.mu.RUnlock()
 
+	if sshClient == nil {
+		return
+	}
+
 	for _, f := range forwards {
-		f.Restart(ms.SSHClient.Client)
+		f.Restart(sshClient.Client)
 	}
 }
 
