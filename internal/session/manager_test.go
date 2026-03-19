@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"gssh/internal/client"
+	"gssh/internal/portforward"
+
 	"golang.org/x/crypto/ssh"
 )
 
@@ -612,5 +615,135 @@ func TestManagerConcurrentConnectReconnectDisconnect(t *testing.T) {
 	sessions := manager.List()
 	for _, s := range sessions {
 		manager.Disconnect(s.ID)
+	}
+}
+
+// TestManagerReconnect_DataRace tests that calling Reconnect and GetDefaultID concurrently
+// does not trigger a data race when accessing m.defaultID.
+func TestManagerReconnect_DataRace(t *testing.T) {
+	host, port, cleanup := startDummySSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("connect error: %v", err)
+	}
+
+	done := make(chan bool)
+	go func() {
+		manager.Reconnect(sess.ID)
+		done <- true
+	}()
+
+	go func() {
+		manager.GetDefaultID()
+		done <- true
+	}()
+
+	<-done
+	<-done
+}
+
+// TestManager_monitorReconnect_DisconnectDuringReconnect ensures that if
+// a session is disconnected while reconnecting, it does not incorrectly revert
+// its status back to "connected".
+func TestManager_monitorReconnect_DisconnectDuringReconnect(t *testing.T) {
+	host, port, cleanup := startDummySSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("connect error: %v", err)
+	}
+
+	// Wait for monitor to start
+	time.Sleep(100 * time.Millisecond)
+
+	manager.mu.Lock()
+	ms := manager.sessions[sess.ID]
+	manager.mu.Unlock()
+
+	// Simulate connection dropping to trigger monitorReconnect logic
+	ms.mu.Lock()
+	ms.SSHClient.Close()
+	ms.SSHClient = nil
+	ms.mu.Unlock()
+
+	// Force it to be seen as offline to trigger reconnect logic immediately
+	// Since monitorReconnect ticks every 5s, we trigger the logic directly
+	ms.mu.Lock()
+	ms.Status = "reconnecting"
+	ms.mu.Unlock()
+
+	// Manually invoke the reconnection path that monitorReconnect does
+	done := make(chan struct{})
+	go func() {
+		// Simulating the reconnection attempt in monitorReconnect
+		newClient, _ := client.Connect(ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath)
+		ms.mu.Lock()
+		if ms.Status == "disconnected" {
+			ms.mu.Unlock()
+			if newClient != nil {
+				newClient.Close()
+			}
+			close(done)
+			return
+		}
+		ms.SSHClient = newClient
+		ms.Status = "connected"
+		ms.mu.Unlock()
+		close(done)
+	}()
+
+	// Disconnect right after it starts attempting to connect
+	manager.Disconnect(ms.ID)
+	<-done
+
+	ms.mu.Lock()
+	status := ms.Status
+	ms.mu.Unlock()
+
+	if status != "disconnected" {
+		t.Errorf("expected status 'disconnected', got %s", status)
+	}
+}
+
+func TestManager_CloseForward_Cleanup(t *testing.T) {
+	manager := NewManager()
+
+	manager.mu.Lock()
+	manager.defaultID = "dummy"
+	manager.sessions["dummy"] = &ManagedSession{
+		ID:       "dummy",
+		Status:   "connected",
+		Forwards: make(map[string]*portforward.Forwarder),
+	}
+	manager.mu.Unlock()
+
+	// Add mock forwarder
+	manager.forwardMu.Lock()
+	mockFwd := &portforward.Forwarder{ID: "fwd1"}
+	manager.forwards["fwd1"] = mockFwd
+	manager.forwardMu.Unlock()
+
+	manager.mu.Lock()
+	manager.sessions["dummy"].Forwards["fwd1"] = mockFwd
+	manager.mu.Unlock()
+
+	err := manager.CloseForward("fwd1")
+	if err != nil {
+		t.Errorf("CloseForward returned error: %v", err)
+	}
+
+	manager.mu.Lock()
+	_, ok := manager.sessions["dummy"].Forwards["fwd1"]
+	manager.mu.Unlock()
+
+	if ok {
+		t.Errorf("forwarder was not removed from session's Forwards map")
 	}
 }

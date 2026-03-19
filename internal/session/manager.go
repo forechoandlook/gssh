@@ -231,12 +231,12 @@ func (m *Manager) Disconnect(sessionID string) error {
 
 // Reconnect reconnects a session
 func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
+	m.mu.Lock()
 	// Use default session if not specified
 	if sessionID == "" {
 		sessionID = m.defaultID
 	}
 
-	m.mu.Lock()
 	ms, ok := m.sessions[sessionID]
 	m.mu.Unlock()
 
@@ -609,15 +609,31 @@ func (m *Manager) ListForwards() []*protocol.Forward {
 // CloseForward closes a forward
 func (m *Manager) CloseForward(forwardID string) error {
 	m.forwardMu.Lock()
-	defer m.forwardMu.Unlock()
 
 	forwarder, ok := m.forwards[forwardID]
 	if !ok {
+		m.forwardMu.Unlock()
 		return fmt.Errorf("forward not found")
 	}
 
 	forwarder.Close()
 	delete(m.forwards, forwardID)
+	m.forwardMu.Unlock()
+
+	m.mu.RLock()
+	sessions := make([]*ManagedSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.RUnlock()
+
+	for _, s := range sessions {
+		s.mu.Lock()
+		if _, ok := s.Forwards[forwardID]; ok {
+			delete(s.Forwards, forwardID)
+		}
+		s.mu.Unlock()
+	}
 
 	return nil
 }
@@ -795,6 +811,10 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			return
 		}
 
+		if status == "connecting" || status == "reconnecting" {
+			continue
+		}
+
 		isAlive := false
 		if sshClient != nil && sshClient.Client != nil {
 			// SendRequest with wantReply=true can block indefinitely on a dead
@@ -816,21 +836,31 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			ms.mu.Lock()
 			ms.Status = "reconnecting"
 			if sshClient != nil {
-				sshClient.Close()
 				ms.SSHClient = nil
 			}
 			ms.mu.Unlock()
+
+			if sshClient != nil {
+				sshClient.Close()
+			}
 
 			// Try to reconnect
 			newClient, err := client.Connect(ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath)
 			if err != nil {
 				ms.mu.Lock()
-				ms.Status = "offline"
+				if ms.Status != "disconnected" {
+					ms.Status = "offline"
+				}
 				ms.mu.Unlock()
 				continue
 			}
 
 			ms.mu.Lock()
+			if ms.Status == "disconnected" {
+				ms.mu.Unlock()
+				newClient.Close()
+				return
+			}
 			ms.SSHClient = newClient
 			ms.Status = "connected"
 			ms.mu.Unlock()
