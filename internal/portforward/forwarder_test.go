@@ -1,6 +1,7 @@
 package portforward
 
 import (
+	"net"
 	"testing"
 	"time"
 )
@@ -138,4 +139,31 @@ func TestForwarderConcurrentRestartsAndCloses(t *testing.T) {
 	}
 
 	f.Close()
+}
+
+// Add simple mock tests to improve coverage for handleLocalConnection
+func TestHandleLocalConnection_NilClient(t *testing.T) {
+	f, err := NewForwarder(nil, "local", 0, 9999)
+	if err != nil {
+		t.Fatalf("NewForwarder: %v", err)
+	}
+	defer f.Close()
+
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+
+	// This should log and return immediately because sshClient is nil
+	f.handleLocalConnection(serverConn)
+}
+
+// Add simple mock tests to improve coverage for startRemoteForward
+func TestStartRemoteForward_NilClient(t *testing.T) {
+    // This is technically tested by TestForwarder_RemoteForwardStart
+    // but we can add another explicit run.
+    f, err := NewForwarder(nil, "remote", 0, 9999)
+    if err != nil {
+        t.Fatalf("NewForwarder: %v", err)
+    }
+    f.startRemoteForward()
+    f.wg.Wait()
 }

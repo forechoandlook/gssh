@@ -269,3 +269,51 @@ type errReader struct{}
 func (e *errReader) Read(p []byte) (n int, err error) {
 	return 0, fmt.Errorf("read error")
 }
+
+func TestServeTCP(t *testing.T) {
+	manager := session.NewManager()
+
+	// Find an available port
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen on port: %v", err)
+	}
+	addr := listener.Addr().String()
+
+	go func() {
+		// serveTCPListener blocks, so run in a goroutine
+		err := serveTCPListener(manager, listener)
+		if err != nil && !strings.Contains(err.Error(), "use of closed network connection") {
+			// Expected to error out when listener is closed
+		}
+	}()
+	defer listener.Close()
+
+	// Wait for server to start accepting connections
+	time.Sleep(100 * time.Millisecond)
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial tcp: %v", err)
+	}
+	defer conn.Close()
+
+	reqBody := []byte(`{"jsonrpc":"2.0","method":"list","params":{},"id":1}` + "\n")
+	_, err = conn.Write(reqBody)
+	if err != nil {
+		t.Fatalf("Write error: %v", err)
+	}
+
+	scanner := bufio.NewScanner(conn)
+	if !scanner.Scan() {
+		t.Fatalf("failed to read response")
+	}
+
+	var resp protocol.Response
+	if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal error: %v", err)
+	}
+	if resp.Error != nil {
+		t.Errorf("expected no error, got %v", resp.Error)
+	}
+}
