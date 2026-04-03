@@ -270,6 +270,103 @@ func (e *errReader) Read(p []byte) (n int, err error) {
 	return 0, fmt.Errorf("read error")
 }
 
+func TestShutdownRestartRPC(t *testing.T) {
+	manager := session.NewManager()
+	handler := NewHandler(manager)
+
+	shutdownCalled := false
+	restartCalled := false
+
+	handler.SetShutdownFunc(func() {
+		shutdownCalled = true
+	})
+	handler.SetRestartFunc(func() {
+		restartCalled = true
+	})
+
+	// Test shutdown
+	reqShutdown := []byte(`{"jsonrpc":"2.0","method":"shutdown","params":{},"id":1}`)
+	respBytes, err := handler.Handle(reqShutdown)
+	if err != nil {
+		t.Fatalf("Handle shutdown error: %v", err)
+	}
+
+	var resp protocol.Response
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		t.Fatalf("Unmarshal error: %v", err)
+	}
+
+	// It's called in a goroutine, so wait a bit
+	time.Sleep(10 * time.Millisecond)
+	if !shutdownCalled {
+		t.Errorf("expected shutdownFunc to be called")
+	}
+
+	// Test restart
+	reqRestart := []byte(`{"jsonrpc":"2.0","method":"restart","params":{},"id":2}`)
+	respBytes, err = handler.Handle(reqRestart)
+	if err != nil {
+		t.Fatalf("Handle restart error: %v", err)
+	}
+
+	if err := json.Unmarshal(respBytes, &resp); err != nil {
+		t.Fatalf("Unmarshal error: %v", err)
+	}
+
+	time.Sleep(10 * time.Millisecond)
+	if !restartCalled {
+		t.Errorf("expected restartFunc to be called")
+	}
+}
+
+func TestServeTCPHandler(t *testing.T) {
+	manager := session.NewManager()
+	handler := NewHandler(manager)
+
+	// Find an available port
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen on port: %v", err)
+	}
+	addr := listener.Addr().String()
+
+	go func() {
+		err := serveHandler(handler, listener)
+		if err != nil && !strings.Contains(err.Error(), "use of closed network connection") {
+			// Expected to error out when listener is closed
+		}
+	}()
+	defer listener.Close()
+
+	// Wait for server to start accepting connections
+	time.Sleep(100 * time.Millisecond)
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("Dial tcp: %v", err)
+	}
+	defer conn.Close()
+
+	reqBody := []byte(`{"jsonrpc":"2.0","method":"list","params":{},"id":1}` + "\n")
+	_, err = conn.Write(reqBody)
+	if err != nil {
+		t.Fatalf("Write error: %v", err)
+	}
+
+	scanner := bufio.NewScanner(conn)
+	if !scanner.Scan() {
+		t.Fatalf("failed to read response")
+	}
+
+	var resp protocol.Response
+	if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal error: %v", err)
+	}
+	if resp.Error != nil {
+		t.Errorf("expected no error, got %v", resp.Error)
+	}
+}
+
 func TestServeTCP(t *testing.T) {
 	manager := session.NewManager()
 

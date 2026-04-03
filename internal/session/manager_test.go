@@ -3,6 +3,7 @@ package session
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"gssh/internal/client"
 	"gssh/internal/portforward"
+	"gssh/internal/protocol"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -75,6 +77,41 @@ func startDummySSHServer(t *testing.T) (string, int, func()) {
 				go ssh.DiscardRequests(reqs)
 
 				for newChannel := range chans {
+					if newChannel.ChannelType() == "direct-tcpip" {
+						channel, requests, err := newChannel.Accept()
+						if err != nil {
+							continue
+						}
+						go ssh.DiscardRequests(requests)
+						go func(c ssh.Channel, extra []byte) {
+							defer c.Close()
+							type channelOpenDirectMsg struct {
+								Raddr string
+								Rport uint32
+								Laddr string
+								Lport uint32
+							}
+							var msg channelOpenDirectMsg
+							if err := ssh.Unmarshal(extra, &msg); err != nil {
+								return
+							}
+
+							targetAddr := net.JoinHostPort(msg.Raddr, strconv.Itoa(int(msg.Rport)))
+							targetConn, err := net.Dial("tcp", targetAddr)
+							if err != nil {
+								return
+							}
+							defer targetConn.Close()
+
+							go func() {
+								io.Copy(c, targetConn)
+								c.CloseWrite()
+							}()
+							io.Copy(targetConn, c)
+						}(channel, newChannel.ExtraData())
+						continue
+					}
+
 					if newChannel.ChannelType() != "session" {
 						newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
 						continue
@@ -555,6 +592,33 @@ func TestManagerExec_NoSession(t *testing.T) {
 	}
 }
 
+func TestManagerConnectWithJump(t *testing.T) {
+	jumpHost, jumpPort, cleanupJump := startDummySSHServer(t)
+	defer cleanupJump()
+
+	targetHost, targetPort, cleanupTarget := startDummySSHServer(t)
+	defer cleanupTarget()
+
+	manager := NewManager()
+
+	// Both dummy servers require user: "testuser", pass: "testpass"
+	jumpSpec := &protocol.JumpHostConfig{
+		User:     "testuser",
+		Host:     jumpHost,
+		Port:     jumpPort,
+		Password: "testpass",
+	}
+	sess, err := manager.ConnectWithJump("testuser", targetHost, targetPort, "testpass", "", jumpSpec)
+	if err != nil {
+		t.Fatalf("ConnectWithJump failed: %v", err)
+	}
+	defer manager.Disconnect(sess.ID)
+
+	if sess.Status != "connected" {
+		t.Errorf("expected status 'connected', got '%s'", sess.Status)
+	}
+}
+
 func TestManagerReconnect_NoSession(t *testing.T) {
 	manager := NewManager()
 
@@ -852,6 +916,43 @@ func TestManagerSFTPMethodsWithConnectedSession(t *testing.T) {
 	_, err = manager.SCP(sess.ID, "/tmp/source", "/tmp/dest", true)
 	if err == nil {
 		t.Errorf("expected error for SCP due to unsupported subsystem")
+	}
+}
+
+func TestManagerIdleCleanup(t *testing.T) {
+	manager := NewManager()
+
+	manager.mu.Lock()
+	ms := &ManagedSession{
+		ID:           "idle_sess",
+		Status:       "connected",
+		lastActivity: time.Now().Add(-15 * time.Minute), // More than 10 minutes idle
+		Forwards:     make(map[string]*portforward.Forwarder),
+		SSHClient:    nil, // OK to be nil for this test
+	}
+	manager.sessions["idle_sess"] = ms
+	manager.defaultID = "idle_sess"
+	manager.mu.Unlock()
+
+	// Since monitorReconnect uses a 5s ticker, we run it and wait up to 6s
+	done := make(chan bool)
+	go func() {
+		manager.monitorReconnect(ms)
+		done <- true
+	}()
+
+	select {
+	case <-time.After(6 * time.Second):
+		// Expected, it will return after cleaning up
+	case <-done:
+	}
+
+	manager.mu.Lock()
+	_, exists := manager.sessions["idle_sess"]
+	manager.mu.Unlock()
+
+	if exists {
+		t.Errorf("expected session to be cleaned up")
 	}
 }
 

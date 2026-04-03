@@ -3,6 +3,7 @@ package client
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"io"
 	"net"
 	"strconv"
 	"testing"
@@ -68,6 +69,41 @@ func startDummySSHServer(t *testing.T) (string, int, func()) {
 				go ssh.DiscardRequests(reqs)
 
 				for newChannel := range chans {
+					if newChannel.ChannelType() == "direct-tcpip" {
+						channel, requests, err := newChannel.Accept()
+						if err != nil {
+							continue
+						}
+						go ssh.DiscardRequests(requests)
+						go func(c ssh.Channel, conn ssh.Conn, extra []byte) {
+							defer c.Close()
+							type channelOpenDirectMsg struct {
+								Raddr string
+								Rport uint32
+								Laddr string
+								Lport uint32
+							}
+							var msg channelOpenDirectMsg
+							if err := ssh.Unmarshal(extra, &msg); err != nil {
+								return
+							}
+
+							targetAddr := net.JoinHostPort(msg.Raddr, strconv.Itoa(int(msg.Rport)))
+							targetConn, err := net.Dial("tcp", targetAddr)
+							if err != nil {
+								return
+							}
+							defer targetConn.Close()
+
+							go func() {
+								io.Copy(c, targetConn)
+								c.CloseWrite()
+							}()
+							io.Copy(targetConn, c)
+						}(channel, serverConn, newChannel.ExtraData())
+						continue
+					}
+
 					if newChannel.ChannelType() != "session" {
 						newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
 						continue
@@ -249,4 +285,34 @@ func TestExecEnvTerm(t *testing.T) {
     }()
 
     _, _, _, _ = c.Exec("echo hello")
+}
+
+func TestConnectViaJump(t *testing.T) {
+	jumpHost, jumpPort, cleanupJump := startDummySSHServer(t)
+	defer cleanupJump()
+
+	targetHost, targetPort, cleanupTarget := startDummySSHServer(t)
+	defer cleanupTarget()
+
+	// Both dummy servers require user: "testuser", pass: "testpass"
+	c, err := ConnectViaJump(
+		"testuser", jumpHost, jumpPort, "testpass", "",
+		"testuser", targetHost, targetPort, "testpass", "",
+	)
+	if err != nil {
+		t.Fatalf("ConnectViaJump failed: %v", err)
+	}
+	defer c.Close()
+
+	// Execute a command to verify the connection is alive
+	out, _, code, err := c.Exec("echo hello")
+	if err != nil {
+		t.Fatalf("Exec on target via jump failed: %v", err)
+	}
+	if out != "mock output" {
+		t.Errorf("expected 'mock output', got %q", out)
+	}
+	if code != 0 {
+		t.Errorf("expected code 0, got %d", code)
+	}
 }
