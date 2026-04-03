@@ -16,7 +16,8 @@ import (
 
 // SSHClient encapsulates SSH connection logic
 type SSHClient struct {
-	Client *ssh.Client
+	Client     *ssh.Client
+	jumpClient *SSHClient // non-nil when connected via a jump host
 }
 
 // KeyboardInteractiveHandler handles keyboard-interactive authentication
@@ -218,9 +219,78 @@ func (c *SSHClient) Exec(cmd string) (string, string, int, error) {
 	return string(output), "", 0, nil
 }
 
-// Close closes the SSH connection
+// Close closes the SSH connection and any underlying jump-host connection
 func (c *SSHClient) Close() error {
-	return c.Client.Close()
+	err := c.Client.Close()
+	if c.jumpClient != nil {
+		c.jumpClient.Close()
+	}
+	return err
+}
+
+// ConnectViaJump connects to targetHost:targetPort through a jump/bastion host.
+// The jump host connection is owned by the returned SSHClient and closed with it.
+func ConnectViaJump(
+	jumpUser, jumpHost string, jumpPort int, jumpPassword, jumpKeyPath string,
+	targetUser, targetHost string, targetPort int, targetPassword, targetKeyPath string,
+) (*SSHClient, error) {
+	jumpSSH, err := Connect(jumpUser, jumpHost, jumpPort, jumpPassword, jumpKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to jump host %s@%s:%d: %w", jumpUser, jumpHost, jumpPort, err)
+	}
+
+	targetAddr := fmt.Sprintf("%s:%d", targetHost, targetPort)
+	conn, err := jumpSSH.Client.Dial("tcp", targetAddr)
+	if err != nil {
+		jumpSSH.Close()
+		return nil, fmt.Errorf("failed to dial %s via jump host: %w", targetAddr, err)
+	}
+
+	var authMethods []ssh.AuthMethod
+	if targetKeyPath != "" {
+		methods, err := NewAuthMethodsFromKeyPath(targetKeyPath)
+		if err != nil {
+			conn.Close()
+			jumpSSH.Close()
+			return nil, err
+		}
+		authMethods = append(authMethods, methods...)
+	}
+	if targetPassword != "" {
+		authMethods = append(authMethods, NewAuthMethodFromPassword(targetPassword))
+		authMethods = append(authMethods, NewAuthMethodFromKeyboardInteractive(targetPassword))
+	}
+	if len(authMethods) == 0 {
+		conn.Close()
+		jumpSSH.Close()
+		return nil, fmt.Errorf("no authentication method provided for target host")
+	}
+
+	hostKeyCallback, err := getHostKeyCallback()
+	if err != nil {
+		conn.Close()
+		jumpSSH.Close()
+		return nil, err
+	}
+
+	config := &ssh.ClientConfig{
+		User:            targetUser,
+		Auth:            authMethods,
+		HostKeyCallback: hostKeyCallback,
+		Timeout:         10 * time.Second,
+	}
+
+	ncc, chans, reqs, err := ssh.NewClientConn(conn, targetAddr, config)
+	if err != nil {
+		conn.Close()
+		jumpSSH.Close()
+		return nil, fmt.Errorf("failed to establish SSH connection to %s via jump host: %w", targetAddr, err)
+	}
+
+	return &SSHClient{
+		Client:     ssh.NewClient(ncc, chans, reqs),
+		jumpClient: jumpSSH,
+	}, nil
 }
 
 // LocalForward creates a local port forward (localhost -> remote)

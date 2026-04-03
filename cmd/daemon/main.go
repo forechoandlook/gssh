@@ -33,21 +33,55 @@ func main() {
 
 	log.Printf("Starting gssh daemon on %s", listenAddr)
 
-	// Create session manager
+	// Create session manager and RPC handler
 	manager := session.NewManager()
+	handler := rpc.NewHandler(manager)
+
+	// Channels for RPC-triggered lifecycle events
+	shutdownCh := make(chan struct{}, 1)
+	restartCh := make(chan struct{}, 1)
+
+	handler.SetShutdownFunc(func() {
+		select {
+		case shutdownCh <- struct{}{}:
+		default:
+		}
+	})
+	handler.SetRestartFunc(func() {
+		select {
+		case restartCh <- struct{}{}:
+		default:
+		}
+	})
 
 	// Start RPC server
 	go func() {
-		if err := rpc.ServeTCP(manager, listenAddr); err != nil {
+		if err := rpc.ServeTCPHandler(handler, listenAddr); err != nil {
 			log.Printf("RPC server error: %v", err)
 			os.Exit(1)
 		}
 	}()
 
-	// Wait for interrupt signal
+	// Wait for interrupt signal or RPC lifecycle event
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
 
-	log.Println("Shutting down...")
+	select {
+	case <-sigCh:
+		log.Println("Shutting down...")
+	case <-shutdownCh:
+		log.Println("Shutdown requested via RPC")
+		os.Exit(0)
+	case <-restartCh:
+		log.Println("Restart requested via RPC")
+		exe, err := os.Executable()
+		if err != nil {
+			log.Printf("Failed to get executable path: %v", err)
+			os.Exit(1)
+		}
+		if err := syscall.Exec(exe, os.Args, os.Environ()); err != nil {
+			log.Printf("Failed to restart: %v", err)
+			os.Exit(1)
+		}
+	}
 }

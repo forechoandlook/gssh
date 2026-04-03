@@ -52,13 +52,23 @@ type Error struct {
 	Data    interface{} `json:"data,omitempty"`
 }
 
-// Request params types
-type ConnectParams struct {
+// JumpHostConfig describes a bastion/jump host for proxied SSH connections
+type JumpHostConfig struct {
 	User     string `json:"user"`
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
 	Password string `json:"password,omitempty"`
 	KeyPath  string `json:"key_path,omitempty"`
+}
+
+// Request params types
+type ConnectParams struct {
+	User     string          `json:"user"`
+	Host     string          `json:"host"`
+	Port     int             `json:"port"`
+	Password string          `json:"password,omitempty"`
+	KeyPath  string          `json:"key_path,omitempty"`
+	JumpHost *JumpHostConfig `json:"jump_host,omitempty"`
 }
 
 type DisconnectParams struct {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -77,6 +78,10 @@ func main() {
 		err = handleSCP(subArgs, socketPath)
 	case "sftp":
 		err = handleSFTP(subArgs, socketPath)
+	case "shutdown":
+		err = handleShutdown(socketPath)
+	case "restart":
+		err = handleRestart(socketPath)
 	case "update":
 		err = handleUpdate()
 	case "help":
@@ -191,6 +196,46 @@ func sendRequest(socketPath, method string, params interface{}) ([]byte, error) 
 	return result, nil
 }
 
+// parseJumpHost parses a jump host string in the form [user@]host[:port].
+// Returns a JumpHostConfig with defaults applied (port 22, user from jumpUser flag).
+func parseJumpHost(jumpStr, jumpUser, jumpPassword, jumpKeyPath string) (*protocol.JumpHostConfig, error) {
+	if jumpStr == "" {
+		return nil, nil
+	}
+
+	jh := &protocol.JumpHostConfig{
+		Port:     22,
+		Password: jumpPassword,
+		KeyPath:  jumpKeyPath,
+	}
+
+	// Split user@host:port
+	rest := jumpStr
+	if idx := strings.LastIndex(rest, ":"); idx != -1 {
+		portStr := rest[idx+1:]
+		p, err := strconv.Atoi(portStr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid jump host port %q", portStr)
+		}
+		jh.Port = p
+		rest = rest[:idx]
+	}
+	if idx := strings.Index(rest, "@"); idx != -1 {
+		jh.User = rest[:idx]
+		jh.Host = rest[idx+1:]
+	} else {
+		jh.Host = rest
+		jh.User = jumpUser
+	}
+	if jh.Host == "" {
+		return nil, fmt.Errorf("jump host is required")
+	}
+	if jh.User == "" {
+		return nil, fmt.Errorf("jump host user is required (use user@host or -JU flag)")
+	}
+	return jh, nil
+}
+
 func handleConnect(args []string, socketPath string) error {
 	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -202,6 +247,10 @@ func handleConnect(args []string, socketPath string) error {
 	keyPath := fs.String("i", "", "SSH key path")
 	askPassword := fs.Bool("ask-pass", false, "Ask for password interactively")
 	askPassphrase := fs.Bool("ask-passphrase", false, "Ask for key passphrase interactively")
+	jumpStr := fs.String("J", "", "Jump/bastion host ([user@]host[:port])")
+	jumpUser := fs.String("JU", "", "Jump host username (if not embedded in -J)")
+	jumpPassword := fs.String("JP", "", "Jump host password")
+	jumpKeyPath := fs.String("Ji", "", "Jump host SSH key path")
 
 	fs.Parse(args)
 
@@ -227,12 +276,18 @@ func handleConnect(args []string, socketPath string) error {
 		}
 	}
 
+	jumpHost, err := parseJumpHost(*jumpStr, *jumpUser, *jumpPassword, *jumpKeyPath)
+	if err != nil {
+		return fmt.Errorf("invalid jump host: %w", err)
+	}
+
 	params := protocol.ConnectParams{
 		User:     *user,
 		Host:     *host,
 		Port:     *port,
 		Password: *password,
 		KeyPath:  *keyPath,
+		JumpHost: jumpHost,
 	}
 
 	result, err := sendRequest(socketPath, "connect", params)
@@ -245,7 +300,11 @@ func handleConnect(args []string, socketPath string) error {
 		return fmt.Errorf("failed to parse result: %w", err)
 	}
 
-	fmt.Printf("Connected: %s@%s (ID: %s)\n", session.User, session.Host, session.ID)
+	if jumpHost != nil {
+		fmt.Printf("Connected: %s@%s via %s@%s (ID: %s)\n", session.User, session.Host, jumpHost.User, jumpHost.Host, session.ID)
+	} else {
+		fmt.Printf("Connected: %s@%s (ID: %s)\n", session.User, session.Host, session.ID)
+	}
 	return nil
 }
 
@@ -617,6 +676,27 @@ func handleSFTP(args []string, socketPath string) error {
 	return nil
 }
 
+func handleShutdown(socketPath string) error {
+	_, err := sendRequest(socketPath, "shutdown", map[string]string{})
+	if err != nil {
+		// Daemon may close the connection before sending a response — that's expected
+		fmt.Println("Daemon shutting down")
+		return nil
+	}
+	fmt.Println("Daemon shutting down")
+	return nil
+}
+
+func handleRestart(socketPath string) error {
+	_, err := sendRequest(socketPath, "restart", map[string]string{})
+	if err != nil {
+		fmt.Println("Daemon restarting")
+		return nil
+	}
+	fmt.Println("Daemon restarting")
+	return nil
+}
+
 func handleUpdate() error {
 	fmt.Println("Updating gssh to the latest version...")
 	cmd := exec.Command("npm", "install", "-g", "@zzzwy/gssh@latest")
@@ -636,6 +716,7 @@ func printUsage() {
 
 Usage:
   gssh connect -u user -h host [-p port] [-i key_path] [-P password] [--ask-pass]
+              [-J jump_user@jump_host[:port]] [-JP jump_password] [-Ji jump_key]
   gssh disconnect [session_id]
   gssh reconnect [session_id]
   gssh exec [-s session_id] [--sudo] [--sudo-password password | --ask-sudo-pass] [-u user] [-i] "command"
@@ -649,42 +730,48 @@ Usage:
   gssh sync [-s session_id] -put <local> <remote>
   gssh sync [-s session_id] -get <remote> <local>
   gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
+  gssh shutdown
+  gssh restart
   gssh update
   gssh -v, --version
 
 Options:
-  -socket path         Unix socket path (default: /tmp/gssh.sock)
-  -s session_id       Session ID
-  -u user             Username
-  -h host             Host
-  -p port             Port (default: 22)
-  -P password         Password
-  -i key_path         SSH key path
-  --sudo             Enable sudo mode (required for sudo commands)
-  --ask-pass          Ask for password interactively
-  --ask-sudo-pass     Ask for sudo password interactively
-  --sudo-password     sudo password
-  --sudo-user         Run command as specified user (-u)
-  --sudo-login        Run sudo with login shell (-i)
-  -l local            Local port
-  -r remote           Remote port
-  -R                  Remote port forward (default: local)
-  -put                Upload (local -> remote)
-  -get                Download (remote -> local)
-  -c command          SFTP command (ls, mkdir, rm)
-  -p path             Path for SFTP command
-  -v, --version       Show version
+  -socket path         TCP address of daemon (default: 127.0.0.1:7272)
+  -s session_id        Session ID
+  -u user              Username
+  -h host              Host
+  -p port              Port (default: 22)
+  -P password          Password
+  -i key_path          SSH key path
+  -J [user@]host[:port] Jump/bastion host
+  -JU user             Jump host username (if not in -J)
+  -JP password         Jump host password
+  -Ji key_path         Jump host SSH key path
+  --sudo               Enable sudo mode
+  --ask-pass           Ask for password interactively
+  --ask-sudo-pass      Ask for sudo password interactively
+  --sudo-password      sudo password
+  --sudo-user          Run command as specified user (-u)
+  --sudo-login         Run sudo with login shell (-i)
+  -l local             Local port
+  -r remote            Remote port
+  -R                   Remote port forward (default: local)
+  -put                 Upload (local -> remote)
+  -get                 Download (remote -> local)
+  -c command           SFTP command (ls, mkdir, rm)
+  -p path              Path for SFTP command
+  -v, --version        Show version
 
 Examples:
   gssh connect -u admin -h 192.168.1.1 -P password
+  gssh connect -u admin -h 192.168.1.1 -P pass -J jump@bastion.example.com -JP jumppass
   gssh exec "ls -la"
   gssh exec --sudo --sudo-password 1234 "ls /root/"
-  gssh exec --sudo --sudo-user www-data "whoami"
-  gssh exec --sudo --sudo-login --sudo-password 1234 "whoami"
-  gssh reconnect 549b6eff-f62c-4dae-a7e9-298815233cf4
   gssh forward -l 8080 -r 80
   gssh scp -put local.txt /home/user/remote.txt
   gssh sync -put local_dir /home/user/remote_dir
+  gssh shutdown
+  gssh restart
 `, version)
 }
 

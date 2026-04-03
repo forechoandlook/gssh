@@ -16,13 +16,21 @@ import (
 
 // Handler handles JSON-RPC requests
 type Handler struct {
-	manager *session.Manager
+	manager      *session.Manager
+	shutdownFunc func()
+	restartFunc  func()
 }
 
 // NewHandler creates a new RPC handler
 func NewHandler(manager *session.Manager) *Handler {
 	return &Handler{manager: manager}
 }
+
+// SetShutdownFunc registers a callback invoked when a "shutdown" RPC is received.
+func (h *Handler) SetShutdownFunc(f func()) { h.shutdownFunc = f }
+
+// SetRestartFunc registers a callback invoked when a "restart" RPC is received.
+func (h *Handler) SetRestartFunc(f func()) { h.restartFunc = f }
 
 // Handle processes a JSON-RPC request
 func (h *Handler) Handle(data []byte) ([]byte, error) {
@@ -35,12 +43,24 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 	var err error
 
 	switch req.Method {
+	case "shutdown":
+		if h.shutdownFunc != nil {
+			go func() { h.shutdownFunc() }()
+		}
+		result = map[string]string{"status": "shutting down"}
+
+	case "restart":
+		if h.restartFunc != nil {
+			go func() { h.restartFunc() }()
+		}
+		result = map[string]string{"status": "restarting"}
+
 	case "connect":
 		var params protocol.ConnectParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return h.errorResponse(req.ID, -32602, "Invalid params")
 		}
-		result, err = h.manager.Connect(params.User, params.Host, params.Port, params.Password, params.KeyPath)
+		result, err = h.manager.ConnectWithJump(params.User, params.Host, params.Port, params.Password, params.KeyPath, params.JumpHost)
 
 	case "disconnect":
 		var params protocol.DisconnectParams
@@ -175,6 +195,28 @@ func ServeTCP(manager *session.Manager, addr string) error {
 // serveTCPListener allows testing to pass a listener directly so it can be closed.
 func serveTCPListener(manager *session.Manager, listener net.Listener) error {
 	return serve(manager, listener)
+}
+
+// ServeTCPHandler starts the RPC server using a pre-created Handler.
+// Use this when you need to configure shutdown/restart callbacks before serving.
+func ServeTCPHandler(handler *Handler, addr string) error {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+	}
+	return serveHandler(handler, listener)
+}
+
+func serveHandler(handler *Handler, listener net.Listener) error {
+	log.Printf("RPC server listening on %s", listener.Addr())
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Printf("Accept error: %v", err)
+			continue
+		}
+		go handleConnection(conn, handler)
+	}
 }
 
 func serve(manager *session.Manager, listener net.Listener) error {

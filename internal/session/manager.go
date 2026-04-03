@@ -3,6 +3,7 @@ package session
 import (
 	"fmt"
 	"io"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+const idleTimeout = 10 * time.Minute
+
 // Manager manages SSH sessions
 type Manager struct {
 	sessions  map[string]*ManagedSession
@@ -26,17 +29,19 @@ type Manager struct {
 
 // ManagedSession wraps a session with additional state
 type ManagedSession struct {
-	ID        string
-	Host      string
-	User      string
-	Port      int
-	Status    string
-	Password  string
-	KeyPath   string
-	SSHClient *client.SSHClient
-	LastCmd   string
-	Forwards  map[string]*portforward.Forwarder
-	mu        sync.RWMutex
+	ID           string
+	Host         string
+	User         string
+	Port         int
+	Status       string
+	Password     string
+	KeyPath      string
+	JumpHost     *protocol.JumpHostConfig
+	SSHClient    *client.SSHClient
+	LastCmd      string
+	lastActivity time.Time
+	Forwards     map[string]*portforward.Forwarder
+	mu           sync.RWMutex
 }
 
 // NewManager creates a new session manager
@@ -94,8 +99,30 @@ func needsShell(cmd string) bool {
 	return false
 }
 
+// connectSession dials SSH for a managed session, respecting optional jump host config.
+// Reads session fields under the read lock to avoid races with concurrent ConnectWithJump calls.
+func connectSession(ms *ManagedSession) (*client.SSHClient, error) {
+	ms.mu.RLock()
+	user, host, port, password, keyPath := ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath
+	jh := ms.JumpHost
+	ms.mu.RUnlock()
+
+	if jh != nil {
+		return client.ConnectViaJump(
+			jh.User, jh.Host, jh.Port, jh.Password, jh.KeyPath,
+			user, host, port, password, keyPath,
+		)
+	}
+	return client.Connect(user, host, port, password, keyPath)
+}
+
 // Connect creates a new SSH session
 func (m *Manager) Connect(user, host string, port int, password, keyPath string) (*protocol.Session, error) {
+	return m.ConnectWithJump(user, host, port, password, keyPath, nil)
+}
+
+// ConnectWithJump creates a new SSH session, optionally routing through a jump host.
+func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath string, jumpHost *protocol.JumpHostConfig) (*protocol.Session, error) {
 	m.mu.Lock()
 
 	// Check if session already exists
@@ -114,6 +141,7 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 			// Mark as connecting to prevent concurrent connect attempts
 			s.mu.Lock()
 			s.Status = "connecting"
+			s.JumpHost = jumpHost
 			s.mu.Unlock()
 
 			// Switch default session
@@ -122,7 +150,7 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 			m.mu.Unlock()
 
 			// Perform network connect outside of Manager lock
-			sshClient, err := client.Connect(user, host, port, password, keyPath)
+			sshClient, err := connectSession(s)
 			if err != nil {
 				s.mu.Lock()
 				s.Status = "offline"
@@ -139,6 +167,7 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 			}
 			s.SSHClient = sshClient
 			s.Status = "connected"
+			s.lastActivity = time.Now()
 			s.mu.Unlock()
 
 			return toProtocolSession(s), nil
@@ -155,6 +184,7 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 		Status:   "connecting",
 		Password: password,
 		KeyPath:  keyPath,
+		JumpHost: jumpHost,
 		Forwards: make(map[string]*portforward.Forwarder),
 	}
 
@@ -167,7 +197,7 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 	m.mu.Unlock()
 
 	// Perform network connect outside of Manager lock
-	sshClient, err := client.Connect(user, host, port, password, keyPath)
+	sshClient, err := connectSession(ms)
 	if err != nil {
 		// Clean up the placeholder since initialization failed completely
 		m.mu.Lock()
@@ -188,6 +218,7 @@ func (m *Manager) Connect(user, host string, port int, password, keyPath string)
 	}
 	ms.SSHClient = sshClient
 	ms.Status = "connected"
+	ms.lastActivity = time.Now()
 	ms.mu.Unlock()
 
 	// Start reconnect monitor
@@ -259,7 +290,7 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	}
 
 	// Create new connection
-	sshClient, err := client.Connect(ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath)
+	sshClient, err := connectSession(ms)
 	if err != nil {
 		ms.mu.Lock()
 		ms.Status = "offline"
@@ -276,6 +307,7 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	}
 	ms.SSHClient = sshClient
 	ms.Status = "connected"
+	ms.lastActivity = time.Now()
 	ms.mu.Unlock()
 
 	// Restore default ID if it was cleared
@@ -306,9 +338,10 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 		return nil, fmt.Errorf("session not found")
 	}
 
-	ms.mu.RLock()
+	ms.mu.Lock()
+	ms.lastActivity = time.Now()
 	sshClient := ms.SSHClient
-	ms.mu.RUnlock()
+	ms.mu.Unlock()
 
 	if sshClient == nil {
 		return nil, fmt.Errorf("session not connected")
@@ -629,9 +662,7 @@ func (m *Manager) CloseForward(forwardID string) error {
 
 	for _, s := range sessions {
 		s.mu.Lock()
-		if _, ok := s.Forwards[forwardID]; ok {
-			delete(s.Forwards, forwardID)
-		}
+		delete(s.Forwards, forwardID)
 		s.mu.Unlock()
 	}
 
@@ -653,9 +684,10 @@ func (m *Manager) SCP(sessionID, source, dest string, isUpload bool) (*protocol.
 		return nil, fmt.Errorf("session not found")
 	}
 
-	ms.mu.RLock()
+	ms.mu.Lock()
+	ms.lastActivity = time.Now()
 	sshClient := ms.SSHClient
-	ms.mu.RUnlock()
+	ms.mu.Unlock()
 
 	if sshClient == nil {
 		return nil, fmt.Errorf("session not connected")
@@ -715,9 +747,10 @@ func (m *Manager) SFTPList(sessionID, path string) ([]string, error) {
 		return nil, fmt.Errorf("session not found")
 	}
 
-	ms.mu.RLock()
+	ms.mu.Lock()
+	ms.lastActivity = time.Now()
 	sshClient := ms.SSHClient
-	ms.mu.RUnlock()
+	ms.mu.Unlock()
 
 	if sshClient == nil {
 		return nil, fmt.Errorf("session not connected")
@@ -747,9 +780,10 @@ func (m *Manager) SFTPMkdir(sessionID, path string) error {
 		return fmt.Errorf("session not found")
 	}
 
-	ms.mu.RLock()
+	ms.mu.Lock()
+	ms.lastActivity = time.Now()
 	sshClient := ms.SSHClient
-	ms.mu.RUnlock()
+	ms.mu.Unlock()
 
 	if sshClient == nil {
 		return fmt.Errorf("session not connected")
@@ -779,9 +813,10 @@ func (m *Manager) SFTPRemove(sessionID, path string) error {
 		return fmt.Errorf("session not found")
 	}
 
-	ms.mu.RLock()
+	ms.mu.Lock()
+	ms.lastActivity = time.Now()
 	sshClient := ms.SSHClient
-	ms.mu.RUnlock()
+	ms.mu.Unlock()
 
 	if sshClient == nil {
 		return fmt.Errorf("session not connected")
@@ -796,7 +831,7 @@ func (m *Manager) SFTPRemove(sessionID, path string) error {
 	return sftpClient.Remove(path)
 }
 
-// monitorReconnect monitors connection and auto-reconnects
+// monitorReconnect monitors connection, auto-reconnects, and releases idle sessions
 func (m *Manager) monitorReconnect(ms *ManagedSession) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -813,6 +848,33 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 
 		if status == "connecting" || status == "reconnecting" {
 			continue
+		}
+
+		// Idle timeout: release sessions with no activity and no active forwards
+		if status == "connected" {
+			ms.mu.RLock()
+			idle := time.Since(ms.lastActivity)
+			fwdCount := len(ms.Forwards)
+			ms.mu.RUnlock()
+
+			if idle > idleTimeout && fwdCount == 0 {
+				log.Printf("session %s (%s@%s) idle for %v, releasing resources", ms.ID, ms.User, ms.Host, idle.Round(time.Second))
+				ms.mu.Lock()
+				c := ms.SSHClient
+				ms.SSHClient = nil
+				ms.Status = "disconnected"
+				ms.mu.Unlock()
+				if c != nil {
+					c.Close()
+				}
+				m.mu.Lock()
+				delete(m.sessions, ms.ID)
+				if m.defaultID == ms.ID {
+					m.defaultID = ""
+				}
+				m.mu.Unlock()
+				return
+			}
 		}
 
 		isAlive := false
@@ -844,8 +906,8 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 				sshClient.Close()
 			}
 
-			// Try to reconnect
-			newClient, err := client.Connect(ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath)
+			// Try to reconnect (respects jump host config)
+			newClient, err := connectSession(ms)
 			if err != nil {
 				ms.mu.Lock()
 				if ms.Status != "disconnected" {
@@ -863,6 +925,7 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			}
 			ms.SSHClient = newClient
 			ms.Status = "connected"
+			ms.lastActivity = time.Now()
 			ms.mu.Unlock()
 
 			// Restore forwards
