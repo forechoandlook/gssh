@@ -303,6 +303,25 @@ Host target-behind-jumphost
     ProxyJump jumphost
 ```
 
+### 反馈与问题报告
+
+记录遇到的问题到本地 JSONL 文件，并快速上报到 GitHub：
+
+```bash
+# 记录反馈（保存到 ~/.gssh/feedback.jsonl）
+gssh feedback "daemon 重连后端口转发失效"
+gssh feedback --type bug "exec sudo 命令有时挂起"
+gssh feedback --type feature "希望支持 SSH 代理"
+
+# 保存反馈并打开 GitHub Issue 页面
+gssh feedback --type bug "daemon crash" --open
+
+# 仅打开最新反馈对应的 GitHub Issue 页面
+gssh feedback --open
+```
+
+反馈内容包含：版本、OS、描述、活跃 session 数等上下文信息。
+
 ### 其他命令
 
 ```bash
@@ -408,6 +427,13 @@ gssh update
 | ------------- | ---------------------------------------- |
 | `-s session_id` | Session ID                              |
 | `-f file`     | 工作流 YAML 文件路径                     |
+
+### Feedback 命令
+
+| 选项          | 说明                                     |
+| ------------- | ---------------------------------------- |
+| `--type`      | 反馈类型：bug、feature、general（默认：general） |
+| `--open`      | 在浏览器打开 GitHub Issue 页面           |
 
 ## 限制与注意事项
 
@@ -529,6 +555,23 @@ go build -o bin/gssh-daemon ./cmd/daemon
 - `internal/config/` - 配置加载（SSH config, .env 等）
 - `pkg/rpc/` - RPC 请求处理器
 - `homebrew/` - Homebrew 安装文件
+
+## 反馈与贡献
+
+遇到问题或有改进建议？可以通过 `gssh feedback` 命令快速上报到 GitHub：
+
+```bash
+# 本地记录反馈（自动添加版本、OS 等上下文）
+gssh feedback --type bug "你遇到的问题"
+
+# 查看本地反馈记录
+cat ~/.gssh/feedback.jsonl | jq
+
+# 上报到 GitHub（打开浏览器）
+gssh feedback --open
+```
+
+所有反馈会保存到 `~/.gssh/feedback.jsonl`，可随时查看和管理。
 
 ## 常见问题
 
