@@ -445,6 +445,6 @@ jobs:
           cd _public_tools
           git config user.email "ci@github.com"
           git config user.name "GitHub Actions"
-          git add skills/gssh/skill.md gssh.md
+          git add .
           git diff --cached --quiet || git commit -m "sync: gssh docs from v${{ steps.version.outputs.VERSION }}"
           git push
