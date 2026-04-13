@@ -80,7 +80,7 @@ func main() {
 		err = handleSCP(subArgs, socketPath)
 	case "sftp":
 		err = handleSFTP(subArgs, socketPath)
-	case "run-script":
+	case "run":
 		err = handleRunScript(subArgs, socketPath)
 	case "shutdown":
 		err = handleShutdown(socketPath)
@@ -732,63 +732,66 @@ func handleRunScript(args []string, socketPath string) error {
 
 	sessionID := fs.String("s", "", "Session ID")
 	timeout := fs.Int("t", 0, "Timeout in seconds (0 = no timeout)")
+	remoteDir := fs.String("d", "/tmp", "Remote directory for temporary file")
 
 	fs.Parse(args)
 
 	if fs.NArg() < 1 {
-		return fmt.Errorf("local script file required")
+		return fmt.Errorf("local file required")
 	}
 
 	localFile := fs.Arg(0)
-	scriptArgs := fs.Args()[1:]
+	executeArgs := fs.Args()[1:]
 
-	// Read the local file
-	fileContent, err := os.ReadFile(localFile)
-	if err != nil {
-		return fmt.Errorf("failed to read script file: %w", err)
-	}
+	// SCP the file to remote
+	remoteFile := *remoteDir + "/" + filepath.Base(localFile) + fmt.Sprintf(".%d", os.Getpid())
 
-	// Generate a unique remote path using the script filename
-	remoteFile := "/tmp/" + filepath.Base(localFile) + fmt.Sprintf(".%d", os.Getpid())
-
-	// First, write the script content to remote
-	writeCmd := fmt.Sprintf("cat > %s << 'EOF'\n%s\nEOF", remoteFile, string(fileContent))
-	params := protocol.ExecParams{
+	scpParams := protocol.SCPParams{
 		SessionID: *sessionID,
-		Command:   writeCmd,
-		Timeout:   *timeout,
+		Source:    localFile,
+		Dest:      remoteFile,
+		IsUpload:  true,
 	}
 
-	_, err = sendRequest(socketPath, "exec", params)
+	result, err := sendRequest(socketPath, "scp", scpParams)
 	if err != nil {
-		return fmt.Errorf("failed to write script to remote: %w", err)
+		return fmt.Errorf("failed to upload file: %w", err)
+	}
+
+	var scpResult protocol.SCPResult
+	if err := json.Unmarshal(result, &scpResult); err != nil {
+		return fmt.Errorf("failed to parse SCP result: %w", err)
+	}
+
+	if !scpResult.Success {
+		return fmt.Errorf("SCP failed: %s", scpResult.Message)
 	}
 
 	// Make it executable
 	chmodCmd := fmt.Sprintf("chmod +x %s", remoteFile)
-	params = protocol.ExecParams{
+	execParams := protocol.ExecParams{
 		SessionID: *sessionID,
 		Command:   chmodCmd,
 		Timeout:   *timeout,
 	}
 
-	_, err = sendRequest(socketPath, "exec", params)
+	_, err = sendRequest(socketPath, "exec", execParams)
 	if err != nil {
-		return fmt.Errorf("failed to make script executable: %w", err)
+		return fmt.Errorf("failed to make file executable: %w", err)
 	}
 
-	// Execute the script with optional arguments
+	// Execute the file with optional arguments
 	executeCmd := remoteFile
-	if len(scriptArgs) > 0 {
-		executeCmd += " " + strings.Join(scriptArgs, " ")
+	if len(executeArgs) > 0 {
+		executeCmd += " " + strings.Join(executeArgs, " ")
 	}
-	params = protocol.ExecParams{
+	execParams = protocol.ExecParams{
 		SessionID: *sessionID,
 		Command:   executeCmd,
 		Timeout:   *timeout,
 	}
 
-	result, err := sendRequest(socketPath, "exec", params)
+	result, err = sendRequest(socketPath, "exec", execParams)
 	if err != nil {
 		return err
 	}
@@ -805,11 +808,11 @@ func handleRunScript(args []string, socketPath string) error {
 
 	// Clean up remote file
 	rmCmd := fmt.Sprintf("rm -f %s", remoteFile)
-	params = protocol.ExecParams{
+	execParams = protocol.ExecParams{
 		SessionID: *sessionID,
 		Command:   rmCmd,
 	}
-	sendRequest(socketPath, "exec", params) // Ignore errors on cleanup
+	sendRequest(socketPath, "exec", execParams) // Ignore errors on cleanup
 
 	if execResult.ExitCode != 0 {
 		os.Exit(execResult.ExitCode)
@@ -873,7 +876,7 @@ Usage:
   gssh sync [-s session_id] -put <local> <remote>
   gssh sync [-s session_id] -get <remote> <local>
   gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
-  gssh run-script [-s session_id] <local_file> [args...]
+  gssh run [-s session_id] [-d remote_dir] <local_file> [args...]
   gssh shutdown
   gssh restart
   gssh update
@@ -904,7 +907,8 @@ Options:
   -get                 Download (remote -> local)
   -c command           SFTP command (ls, mkdir, rm)
   -p path              Path for SFTP command
-  -t timeout           Timeout in seconds (for exec and run-script)
+  -d remote_dir        Remote directory for temp file (default: /tmp, for run command)
+  -t timeout           Timeout in seconds (for exec and run commands)
   -v, --version        Show version
 
 Examples:
@@ -915,8 +919,8 @@ Examples:
   gssh forward -l 8080 -r 80
   gssh scp -put local.txt /home/user/remote.txt
   gssh sync -put local_dir /home/user/remote_dir
-  gssh run-script deploy.sh
-  gssh run-script -s <session_id> script.sh arg1 arg2
+  gssh run deploy.sh
+  gssh run -s <session_id> deploy.sh arg1 arg2
   gssh shutdown
   gssh restart
 
