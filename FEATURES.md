@@ -98,30 +98,34 @@ gssh run -c "ps aux | grep python | wc -l"
 gssh run -s <session_id> -c "uptime && free -h"
 ```
 
-#### Upload + Execute Mode - Upload File, Then Execute Command
+#### Upload + Execute Mode - Upload File(s), Then Execute Command
 
-Upload a file to a specific location, then execute a separate command (great for packages, archives, or multi-step operations):
+Upload one or more files to a specific location, then execute a separate command (great for packages, archives, or multi-step operations):
 
 ```bash
-# Upload tar.gz and extract + test
+# Single file: upload tar.gz and extract + test
 gssh run code.tar.gz -d /home/user/project --exec "tar xzf code.tar.gz && cd code && go test"
 
+# Multiple files: upload multiple files then run a command
+gssh run file1.tar.gz script.sh config.yml -d /home/user/build --exec "tar xzf file1.tar.gz && chmod +x script.sh && ./script.sh"
+
 # Upload package and install
-gssh run app-1.0.tar.gz -d /opt/app --exec "tar xzf app-1.0.tar.gz && ./install.sh"
+gssh run app-1.0.tar.gz install.sh -d /opt/app --exec "tar xzf app-1.0.tar.gz && ./install.sh"
 
 # Upload with automatic cleanup after execution
-gssh run source.zip -d /tmp --exec "unzip source.zip && cd source && npm install && npm test" --cleanup
+gssh run source.zip setup.sh -d /tmp --exec "unzip source.zip && ./setup.sh && npm test" --cleanup
 
 # Specify a session
-gssh run -s <session_id> archive.tar.gz -d /home/user/work --exec "tar xzf archive.tar.gz && make build"
+gssh run -s <session_id> code.tar.gz go.mod go.sum -d /home/user/project --exec "tar xzf code.tar.gz && go test ./..."
 ```
 
 This mode:
-- Uploads the local file to the specified remote location
-- Executes the command after upload completes
-- The command can reference the uploaded file
-- Optionally cleans up the uploaded file with `--cleanup`
+- Uploads all specified local files to the remote location (-d directory)
+- Executes the command after all uploads complete
+- The command can reference all uploaded files by their basename
+- Optionally cleans up all uploaded files with `--cleanup`
 - Returns the exit code from the executed command
+- **New:** Supports multiple files - all uploaded to the same directory
 
 #### How It Works
 1. Uploads the local file to remote directory via SCP
@@ -253,22 +257,36 @@ gssh run -c "for i in {1..5}; do echo '=== Iteration' \$i '==='; top -bn1 | head
 Real-world example: upload code archive and run tests:
 
 ```bash
-# Create a tarball of local code
+# Single file: upload tarball and run tests
 tar czf code-snapshot.tar.gz .
-
-# Upload to remote and run tests
 gssh run code-snapshot.tar.gz -d /tmp/builds --exec "tar xzf code-snapshot.tar.gz && go test ./..."
 
-# With a specific session and cleanup
-gssh run -s <session_id> code.tar.gz -d /home/builder --exec "tar xzf code.tar.gz && cd code && go test -v" --cleanup
+# Multiple files: upload code + config files
+gssh run code.tar.gz go.mod go.sum -d /home/builder --exec "tar xzf code.tar.gz && go test ./..."
+
+# With cleanup and session
+gssh run -s <session_id> code.tar.gz -d /home/builder --exec "tar xzf code.tar.gz && go test -v" --cleanup
 ```
 
-This replaces:
+**Old way (multiple commands):**
 ```bash
-# Old way (multiple commands):
 gssh scp -put code.tar.gz /tmp/builds/code.tar.gz
 gssh exec "cd /tmp/builds && tar xzf code.tar.gz && go test ./..."
 gssh exec "rm /tmp/builds/code.tar.gz"  # manual cleanup
+```
+
+**New way (single command):**
+```bash
+gssh run code.tar.gz -d /tmp/builds --exec "tar xzf code.tar.gz && go test ./..." --cleanup
+```
+
+### Example 5b: Multiple Files - Setup + Build + Test
+
+```bash
+# Upload multiple files needed for build
+gssh run project.tar.gz Dockerfile build.sh -d /opt/ci --exec "tar xzf project.tar.gz && chmod +x build.sh && ./build.sh && go test ./..."
+
+# Result: all 3 files uploaded to /opt/ci, then executed in order
 ```
 
 ### Example 6: Using SSH Config + Run Command

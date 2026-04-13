@@ -769,54 +769,63 @@ func handleRunScript(args []string, socketPath string) error {
 		return nil
 	}
 
-	// File upload mode
+	// File upload mode - support multiple files
 	if fs.NArg() < 1 {
 		return fmt.Errorf("local file required (or use -c for inline command)")
 	}
 
-	localFile := fs.Arg(0)
-	executeArgs := fs.Args()[1:]
+	localFiles := fs.Args()
+	var uploadedFiles []string
 
-	// Determine remote file path
-	var remoteFile string
-	if strings.HasSuffix(*remoteDir, "/") {
-		// remoteDir is a directory
-		remoteFile = *remoteDir + filepath.Base(localFile)
-	} else if filepath.Base(*remoteDir) != *remoteDir {
-		// remoteDir looks like a path with directory components
-		// Check if it ends with a filename-like pattern or directory
-		if strings.Contains(*remoteDir, ".") && !strings.HasSuffix(*remoteDir, "/") {
-			// Looks like a file path (has extension)
-			remoteFile = *remoteDir
+	// Upload all files
+	for _, localFile := range localFiles {
+		// Determine remote file path
+		var remoteFile string
+		if strings.HasSuffix(*remoteDir, "/") {
+			// remoteDir is a directory
+			remoteFile = *remoteDir + filepath.Base(localFile)
+		} else if filepath.Base(*remoteDir) != *remoteDir {
+			// remoteDir looks like a path with directory components
+			// Check if it ends with a filename-like pattern or directory
+			if strings.Contains(*remoteDir, ".") && !strings.HasSuffix(*remoteDir, "/") {
+				// Looks like a file path (has extension)
+				// Only works for single file
+				if len(localFiles) > 1 {
+					return fmt.Errorf("cannot upload multiple files to a single file path, use -d with a directory")
+				}
+				remoteFile = *remoteDir
+			} else {
+				// Treat as directory
+				remoteFile = *remoteDir + "/" + filepath.Base(localFile)
+			}
 		} else {
-			// Treat as directory
+			// Just a simple directory name
 			remoteFile = *remoteDir + "/" + filepath.Base(localFile)
 		}
-	} else {
-		// Just a simple directory name
-		remoteFile = *remoteDir + "/" + filepath.Base(localFile)
-	}
 
-	// SCP the file to remote
-	scpParams := protocol.SCPParams{
-		SessionID: *sessionID,
-		Source:    localFile,
-		Dest:      remoteFile,
-		IsUpload:  true,
-	}
+		// SCP the file to remote
+		scpParams := protocol.SCPParams{
+			SessionID: *sessionID,
+			Source:    localFile,
+			Dest:      remoteFile,
+			IsUpload:  true,
+		}
 
-	result, err := sendRequest(socketPath, "scp", scpParams)
-	if err != nil {
-		return fmt.Errorf("failed to upload file: %w", err)
-	}
+		result, err := sendRequest(socketPath, "scp", scpParams)
+		if err != nil {
+			return fmt.Errorf("failed to upload file %s: %w", localFile, err)
+		}
 
-	var scpResult protocol.SCPResult
-	if err := json.Unmarshal(result, &scpResult); err != nil {
-		return fmt.Errorf("failed to parse SCP result: %w", err)
-	}
+		var scpResult protocol.SCPResult
+		if err := json.Unmarshal(result, &scpResult); err != nil {
+			return fmt.Errorf("failed to parse SCP result: %w", err)
+		}
 
-	if !scpResult.Success {
-		return fmt.Errorf("SCP failed: %s", scpResult.Message)
+		if !scpResult.Success {
+			return fmt.Errorf("SCP failed for %s: %s", localFile, scpResult.Message)
+		}
+
+		uploadedFiles = append(uploadedFiles, remoteFile)
 	}
 
 	// If --exec command is specified, execute it
@@ -844,12 +853,14 @@ func handleRunScript(args []string, socketPath string) error {
 
 		// Clean up if requested
 		if *cleanup {
-			rmCmd := fmt.Sprintf("rm -f %s", remoteFile)
-			execParams := protocol.ExecParams{
-				SessionID: *sessionID,
-				Command:   rmCmd,
+			for _, remoteFile := range uploadedFiles {
+				rmCmd := fmt.Sprintf("rm -f %s", remoteFile)
+				execParams := protocol.ExecParams{
+					SessionID: *sessionID,
+					Command:   rmCmd,
+				}
+				sendRequest(socketPath, "exec", execParams) // Ignore errors on cleanup
 			}
-			sendRequest(socketPath, "exec", execParams) // Ignore errors on cleanup
 		}
 
 		if execResult.ExitCode != 0 {
@@ -859,7 +870,14 @@ func handleRunScript(args []string, socketPath string) error {
 		return nil
 	}
 
-	// Legacy mode: execute the file as a script (for backward compatibility)
+	// Legacy mode: execute the first file as a script (for backward compatibility)
+	// Only works with single file in this mode
+	if len(uploadedFiles) > 1 {
+		return fmt.Errorf("multiple files require --exec flag to specify which file to execute")
+	}
+
+	remoteFile := uploadedFiles[0]
+
 	// Make it executable
 	chmodCmd := fmt.Sprintf("chmod +x %s", remoteFile)
 	execParams := protocol.ExecParams{
@@ -868,23 +886,19 @@ func handleRunScript(args []string, socketPath string) error {
 		Timeout:   *timeout,
 	}
 
-	_, err = sendRequest(socketPath, "exec", execParams)
+	_, err := sendRequest(socketPath, "exec", execParams)
 	if err != nil {
 		return fmt.Errorf("failed to make file executable: %w", err)
 	}
 
-	// Execute the file with optional arguments
-	executeScript := remoteFile
-	if len(executeArgs) > 0 {
-		executeScript += " " + strings.Join(executeArgs, " ")
-	}
+	// Execute the file
 	execParams = protocol.ExecParams{
 		SessionID: *sessionID,
-		Command:   executeScript,
+		Command:   remoteFile,
 		Timeout:   *timeout,
 	}
 
-	result, err = sendRequest(socketPath, "exec", execParams)
+	result, err := sendRequest(socketPath, "exec", execParams)
 	if err != nil {
 		return err
 	}
@@ -971,7 +985,7 @@ Usage:
   gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
   gssh run [-s session_id] [-d remote_dir] <local_file> [args...]
   gssh run [-s session_id] -c "command"
-  gssh run [-s session_id] <local_file> -d <remote_dir> --exec "command"
+  gssh run [-s session_id] <local_file>... -d <remote_dir> --exec "command" [--cleanup]
   gssh shutdown
   gssh restart
   gssh update
@@ -1020,7 +1034,8 @@ Examples:
   gssh run -s <session_id> deploy.sh arg1 arg2
   gssh run -c "python3 -c 'print(\"hello\")'"
   gssh run code.tar.gz -d /home/user/project --exec "tar xzf code.tar.gz && go test"
-  gssh run package.tar.gz -d /opt/app --exec "tar xzf package.tar.gz && ./install.sh" --cleanup
+  gssh run code.tar.gz go.mod go.sum -d /home/user/project --exec "tar xzf code.tar.gz && go test"
+  gssh run package.tar.gz install.sh -d /opt/app --exec "tar xzf package.tar.gz && ./install.sh" --cleanup
   gssh shutdown
   gssh restart
 
