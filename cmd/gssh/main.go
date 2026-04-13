@@ -517,23 +517,90 @@ func handleUse(args []string, socketPath string) error {
 	fs := flag.NewFlagSet("use", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 
+	saveAlias := fs.String("save", "", "Save session with alias for future use")
+	listAliases := fs.Bool("list", false, "List all saved session aliases")
+	forgetAlias := fs.String("forget", "", "Remove a saved session alias")
+
 	fs.Parse(args)
 
-	if fs.NArg() < 1 {
-		return fmt.Errorf("session ID required")
+	sm, err := config.NewSessionManager()
+	if err != nil {
+		return fmt.Errorf("failed to initialize session manager: %w", err)
 	}
-	sessionIDStr := fs.Arg(0)
+
+	// Handle --list
+	if *listAliases {
+		aliases := sm.ListAliases()
+		if len(aliases) == 0 {
+			fmt.Println("No saved session aliases")
+			return nil
+		}
+
+		fmt.Println("Saved Session Aliases:")
+		fmt.Printf("%-15s %-40s %-15s %-10s\n", "Alias", "Session ID", "Host", "User")
+		fmt.Println(strings.Repeat("-", 80))
+		for _, sa := range aliases {
+			fmt.Printf("%-15s %-40s %-15s %-10s\n", sa.Alias, sa.SessionID, sa.Host, sa.User)
+		}
+		return nil
+	}
+
+	// Handle --forget
+	if *forgetAlias != "" {
+		if err := sm.DeleteAlias(*forgetAlias); err != nil {
+			return err
+		}
+		fmt.Printf("Removed alias: %s\n", *forgetAlias)
+		return nil
+	}
+
+	// Handle normal use or --save
+	if fs.NArg() < 1 {
+		return fmt.Errorf("session ID or alias required")
+	}
+
+	sessionIDOrAlias := fs.Arg(0)
+	sessionID := sm.GetSessionID(sessionIDOrAlias)
 
 	params := protocol.UseParams{
-		SessionID: sessionIDStr,
+		SessionID: sessionID,
 	}
 
-	_, err := sendRequest(socketPath, "use", params)
+	_, err = sendRequest(socketPath, "use", params)
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("Using session: %s\n", sessionIDStr)
+	// If --save is specified, save this alias
+	if *saveAlias != "" {
+		// Try to get session info from list
+		listResult, err := sendRequest(socketPath, "list", nil)
+		if err == nil {
+			var sessions []*protocol.Session
+			if json.Unmarshal(listResult, &sessions) == nil {
+				for _, s := range sessions {
+					if s.ID == sessionID {
+						if err := sm.SaveAlias(*saveAlias, sessionID, s.Host, s.User); err != nil {
+							return fmt.Errorf("failed to save alias: %w", err)
+						}
+						fmt.Printf("Using session: %s (ID: %s)\n", *saveAlias, sessionID)
+						fmt.Printf("Saved as alias: %s\n", *saveAlias)
+						return nil
+					}
+				}
+			}
+		}
+
+		// If we couldn't get session info, still save but with limited info
+		if err := sm.SaveAlias(*saveAlias, sessionID, "", ""); err != nil {
+			return fmt.Errorf("failed to save alias: %w", err)
+		}
+		fmt.Printf("Using session: %s (ID: %s)\n", *saveAlias, sessionID)
+		fmt.Printf("Saved as alias: %s\n", *saveAlias)
+		return nil
+	}
+
+	fmt.Printf("Using session: %s\n", sessionID)
 	return nil
 }
 
@@ -987,7 +1054,10 @@ Usage:
   gssh reconnect [session_id]
   gssh exec [-s session_id] [--sudo] [--sudo-password password | --ask-sudo-pass] [-u user] [-i] "command"
   gssh list
-  gssh use <session_id>
+  gssh use <session_id> [--save <alias>]
+  gssh use <alias>
+  gssh use --list
+  gssh use --forget <alias>
   gssh forward [-s session_id] -l local_port -r remote_port [-R]
   gssh forwards
   gssh forward-close <forward_id>
@@ -1023,6 +1093,9 @@ Options:
   --sudo-password      sudo password
   --sudo-user          Run command as specified user (-u)
   --sudo-login         Run sudo with login shell (-i)
+  --save <alias>       Save session as alias (for use command)
+  --list               List saved session aliases (for use command)
+  --forget <alias>     Remove saved alias (for use command)
   -l local             Local port
   -r remote            Remote port
   -R                   Remote port forward (default: local)
@@ -1039,6 +1112,9 @@ Options:
 Examples:
   gssh connect -u admin -h 192.168.1.1 -P password
   gssh connect -u admin -h 192.168.1.1 -P pass -J jump@bastion.example.com -JP jumppass
+  gssh use <session_id> --save prod    # Save session as "prod" alias
+  gssh use prod                         # Use saved alias
+  gssh use --list                       # Show all saved aliases
   gssh exec "ls -la"
   gssh exec --sudo --sudo-password 1234 "ls /root/"
   gssh forward -l 8080 -r 80
