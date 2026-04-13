@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"gssh/internal/client"
+	"gssh/internal/config"
 	"gssh/internal/protocol"
 
 	"golang.org/x/term"
@@ -26,14 +27,26 @@ var (
 )
 
 func main() {
-	// Parse global -socket flag first
+	// Parse global -socket and -env flags first
 	args := os.Args[1:]
+	var envFile string
+
 	for i := 0; i < len(args); i++ {
 		if (args[i] == "-socket" || args[i] == "-addr") && i+1 < len(args) {
 			socketPath = args[i+1]
 			args = append(args[:i], args[i+2:]...)
 			i--
+		} else if args[i] == "-env" && i+1 < len(args) {
+			envFile = args[i+1]
+			args = append(args[:i], args[i+2:]...)
+			i--
 		}
+	}
+
+	// Load environment variables from .env file
+	if err := config.LoadEnv(envFile); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+		// Don't exit, just warn
 	}
 
 	// Check for version flag (wrapper prepends -socket, so check parsed args)
@@ -993,6 +1006,7 @@ Usage:
 
 Options:
   -socket path         TCP address of daemon (default: 127.0.0.1:7272)
+  -env file            Load environment variables from .env file
   -s session_id        Session ID
   -u user              Username
   -h host              Host
