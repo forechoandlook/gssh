@@ -732,8 +732,10 @@ func handleRunScript(args []string, socketPath string) error {
 
 	sessionID := fs.String("s", "", "Session ID")
 	timeout := fs.Int("t", 0, "Timeout in seconds (0 = no timeout)")
-	remoteDir := fs.String("d", "/tmp", "Remote directory for temporary file")
+	remoteDir := fs.String("d", "/tmp", "Remote directory or full path for uploaded file")
 	cmdString := fs.String("c", "", "Command string to execute directly (no file upload)")
+	execCmd := fs.String("exec", "", "Command to execute after file upload (e.g., 'tar xzf file.tar.gz && go test')")
+	cleanup := fs.Bool("cleanup", false, "Delete uploaded file after execution (only with --exec)")
 
 	fs.Parse(args)
 
@@ -767,7 +769,7 @@ func handleRunScript(args []string, socketPath string) error {
 		return nil
 	}
 
-	// Otherwise, handle file upload
+	// File upload mode
 	if fs.NArg() < 1 {
 		return fmt.Errorf("local file required (or use -c for inline command)")
 	}
@@ -775,9 +777,27 @@ func handleRunScript(args []string, socketPath string) error {
 	localFile := fs.Arg(0)
 	executeArgs := fs.Args()[1:]
 
-	// SCP the file to remote
-	remoteFile := *remoteDir + "/" + filepath.Base(localFile) + fmt.Sprintf(".%d", os.Getpid())
+	// Determine remote file path
+	var remoteFile string
+	if strings.HasSuffix(*remoteDir, "/") {
+		// remoteDir is a directory
+		remoteFile = *remoteDir + filepath.Base(localFile)
+	} else if filepath.Base(*remoteDir) != *remoteDir {
+		// remoteDir looks like a path with directory components
+		// Check if it ends with a filename-like pattern or directory
+		if strings.Contains(*remoteDir, ".") && !strings.HasSuffix(*remoteDir, "/") {
+			// Looks like a file path (has extension)
+			remoteFile = *remoteDir
+		} else {
+			// Treat as directory
+			remoteFile = *remoteDir + "/" + filepath.Base(localFile)
+		}
+	} else {
+		// Just a simple directory name
+		remoteFile = *remoteDir + "/" + filepath.Base(localFile)
+	}
 
+	// SCP the file to remote
 	scpParams := protocol.SCPParams{
 		SessionID: *sessionID,
 		Source:    localFile,
@@ -799,6 +819,47 @@ func handleRunScript(args []string, socketPath string) error {
 		return fmt.Errorf("SCP failed: %s", scpResult.Message)
 	}
 
+	// If --exec command is specified, execute it
+	if *execCmd != "" {
+		execParams := protocol.ExecParams{
+			SessionID: *sessionID,
+			Command:   *execCmd,
+			Timeout:   *timeout,
+		}
+
+		result, err := sendRequest(socketPath, "exec", execParams)
+		if err != nil {
+			return err
+		}
+
+		var execResult protocol.ExecResult
+		if err := json.Unmarshal(result, &execResult); err != nil {
+			return fmt.Errorf("failed to parse result: %w", err)
+		}
+
+		fmt.Print(execResult.Stdout)
+		if execResult.Stderr != "" {
+			fmt.Fprintf(os.Stderr, "%s", execResult.Stderr)
+		}
+
+		// Clean up if requested
+		if *cleanup {
+			rmCmd := fmt.Sprintf("rm -f %s", remoteFile)
+			execParams := protocol.ExecParams{
+				SessionID: *sessionID,
+				Command:   rmCmd,
+			}
+			sendRequest(socketPath, "exec", execParams) // Ignore errors on cleanup
+		}
+
+		if execResult.ExitCode != 0 {
+			os.Exit(execResult.ExitCode)
+		}
+
+		return nil
+	}
+
+	// Legacy mode: execute the file as a script (for backward compatibility)
 	// Make it executable
 	chmodCmd := fmt.Sprintf("chmod +x %s", remoteFile)
 	execParams := protocol.ExecParams{
@@ -813,13 +874,13 @@ func handleRunScript(args []string, socketPath string) error {
 	}
 
 	// Execute the file with optional arguments
-	executeCmd := remoteFile
+	executeScript := remoteFile
 	if len(executeArgs) > 0 {
-		executeCmd += " " + strings.Join(executeArgs, " ")
+		executeScript += " " + strings.Join(executeArgs, " ")
 	}
 	execParams = protocol.ExecParams{
 		SessionID: *sessionID,
-		Command:   executeCmd,
+		Command:   executeScript,
 		Timeout:   *timeout,
 	}
 
@@ -910,6 +971,7 @@ Usage:
   gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
   gssh run [-s session_id] [-d remote_dir] <local_file> [args...]
   gssh run [-s session_id] -c "command"
+  gssh run [-s session_id] <local_file> -d <remote_dir> --exec "command"
   gssh shutdown
   gssh restart
   gssh update
@@ -940,8 +1002,10 @@ Options:
   -get                 Download (remote -> local)
   -c command           SFTP command (ls, mkdir, rm) OR inline command for run (-c is context-dependent)
   -p path              Path for SFTP command
-  -d remote_dir        Remote directory for temp file (default: /tmp, for run command)
+  -d remote_dir        Remote directory or path for uploaded file (default: /tmp)
   -t timeout           Timeout in seconds (for exec and run commands)
+  --exec command       Execute command after file upload (e.g., 'tar xzf file.tar.gz && go test')
+  --cleanup            Delete uploaded file after execution (only with --exec)
   -v, --version        Show version
 
 Examples:
@@ -955,7 +1019,8 @@ Examples:
   gssh run deploy.sh
   gssh run -s <session_id> deploy.sh arg1 arg2
   gssh run -c "python3 -c 'print(\"hello\")'"
-  gssh run -c "node -e 'console.log(42)'"
+  gssh run code.tar.gz -d /home/user/project --exec "tar xzf code.tar.gz && go test"
+  gssh run package.tar.gz -d /opt/app --exec "tar xzf package.tar.gz && ./install.sh" --cleanup
   gssh shutdown
   gssh restart
 

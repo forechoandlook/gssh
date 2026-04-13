@@ -54,9 +54,10 @@ If a host alias is not found in SSH config, `gssh` will treat it as a direct hos
 ## 2. Quick File Upload and Execute (or Inline Commands)
 
 ### Overview
-`gssh run` has two modes:
-1. **File mode**: Upload a local file, execute it, and cleanup
-2. **Inline mode** (`-c` flag): Execute a command string directly without file upload
+`gssh run` has three modes:
+1. **Direct execution mode**: Upload a local executable file and run it directly
+2. **Command execution mode** (`-c` flag): Execute a command string directly without file upload
+3. **Upload + Execute mode** (`--exec` flag): Upload a file, then execute a separate command
 
 Perfect for quick deployments, one-liners, and automation without manual steps.
 
@@ -97,6 +98,31 @@ gssh run -c "ps aux | grep python | wc -l"
 gssh run -s <session_id> -c "uptime && free -h"
 ```
 
+#### Upload + Execute Mode - Upload File, Then Execute Command
+
+Upload a file to a specific location, then execute a separate command (great for packages, archives, or multi-step operations):
+
+```bash
+# Upload tar.gz and extract + test
+gssh run code.tar.gz -d /home/user/project --exec "tar xzf code.tar.gz && cd code && go test"
+
+# Upload package and install
+gssh run app-1.0.tar.gz -d /opt/app --exec "tar xzf app-1.0.tar.gz && ./install.sh"
+
+# Upload with automatic cleanup after execution
+gssh run source.zip -d /tmp --exec "unzip source.zip && cd source && npm install && npm test" --cleanup
+
+# Specify a session
+gssh run -s <session_id> archive.tar.gz -d /home/user/work --exec "tar xzf archive.tar.gz && make build"
+```
+
+This mode:
+- Uploads the local file to the specified remote location
+- Executes the command after upload completes
+- The command can reference the uploaded file
+- Optionally cleans up the uploaded file with `--cleanup`
+- Returns the exit code from the executed command
+
 #### How It Works
 1. Uploads the local file to remote directory via SCP
 2. Makes it executable (`chmod +x`)
@@ -107,7 +133,9 @@ gssh run -s <session_id> -c "uptime && free -h"
 #### Options
 - `-s session_id` - Session ID to use (optional, uses default if not specified)
 - `-c command` - Execute inline command directly (no file upload, file mode disabled)
-- `-d remote_dir` - Remote directory for temporary file (default: `/tmp`, only for file mode)
+- `-d remote_dir` - Remote directory or full path where file will be uploaded (default: `/tmp`)
+- `--exec command` - Command to execute after file upload (enables upload + execute mode)
+- `--cleanup` - Delete uploaded file after execution (only with `--exec`)
 - `-t timeout` - Timeout in seconds (optional, 0 = no timeout)
 
 #### Example Workflow
@@ -220,7 +248,30 @@ gssh run -c "node -e 'console.log(JSON.stringify({test: true}, null, 2))'"
 gssh run -c "for i in {1..5}; do echo '=== Iteration' \$i '==='; top -bn1 | head -3; sleep 1; done"
 ```
 
-### Example 5: Using SSH Config + Run Command
+### Example 5: Upload + Execute for Go Testing
+
+Real-world example: upload code archive and run tests:
+
+```bash
+# Create a tarball of local code
+tar czf code-snapshot.tar.gz .
+
+# Upload to remote and run tests
+gssh run code-snapshot.tar.gz -d /tmp/builds --exec "tar xzf code-snapshot.tar.gz && go test ./..."
+
+# With a specific session and cleanup
+gssh run -s <session_id> code.tar.gz -d /home/builder --exec "tar xzf code.tar.gz && cd code && go test -v" --cleanup
+```
+
+This replaces:
+```bash
+# Old way (multiple commands):
+gssh scp -put code.tar.gz /tmp/builds/code.tar.gz
+gssh exec "cd /tmp/builds && tar xzf code.tar.gz && go test ./..."
+gssh exec "rm /tmp/builds/code.tar.gz"  # manual cleanup
+```
+
+### Example 6: Using SSH Config + Run Command
 
 ```bash
 # ~/.ssh/config
@@ -250,7 +301,7 @@ gssh run -c "systemctl status myapp"
 gssh run -c "tail -50 /var/log/app.log"
 ```
 
-### Example 6: Combined File + Inline Workflow
+### Example 7: Combined File + Inline Workflow
 
 ```bash
 # Create session once
