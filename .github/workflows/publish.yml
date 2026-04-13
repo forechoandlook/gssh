@@ -391,11 +391,6 @@ jobs:
           COMMIT_SHORT="${{ steps.version.outputs.COMMIT_SHORT }}"
           echo "${VERSION}+${COMMIT_SHORT}" > version
 
-      - name: Copy install and uninstall scripts
-        run: |
-          cp install.sh .
-          cp uninstall.sh .
-
       - name: Create versioned release in public_tools
         env:
           GITHUB_TOKEN: ${{ secrets.GH_PAT }}
