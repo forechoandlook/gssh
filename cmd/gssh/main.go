@@ -815,45 +815,18 @@ func handleRunScript(args []string, socketPath string) error {
 	sessionID := fs.String("s", "", "Session ID")
 	timeout := fs.Int("t", 0, "Timeout in seconds (0 = no timeout)")
 	remoteDir := fs.String("d", "/tmp", "Remote directory or full path for uploaded file")
-	cmdString := fs.String("c", "", "Command string to execute directly (no file upload)")
-	execCmd := fs.String("exec", "", "Command to execute after file upload (e.g., 'tar xzf file.tar.gz && go test')")
-	cleanup := fs.Bool("cleanup", false, "Delete uploaded file after execution (only with --exec)")
+	execCmd := fs.String("exec", "", "Command to execute after file upload (required)")
+	cleanup := fs.Bool("cleanup", false, "Delete uploaded file after execution")
 
 	fs.Parse(args)
 
-	// If -c flag is used, execute command directly
-	if *cmdString != "" {
-		execParams := protocol.ExecParams{
-			SessionID: *sessionID,
-			Command:   *cmdString,
-			Timeout:   *timeout,
-		}
-
-		result, err := sendRequest(socketPath, "exec", execParams)
-		if err != nil {
-			return err
-		}
-
-		var execResult protocol.ExecResult
-		if err := json.Unmarshal(result, &execResult); err != nil {
-			return fmt.Errorf("failed to parse result: %w", err)
-		}
-
-		fmt.Print(execResult.Stdout)
-		if execResult.Stderr != "" {
-			fmt.Fprintf(os.Stderr, "%s", execResult.Stderr)
-		}
-
-		if execResult.ExitCode != 0 {
-			os.Exit(execResult.ExitCode)
-		}
-
-		return nil
+	// Require both files and --exec command
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: gssh run file1 [file2 ...] --exec \"command\"\nfiles: local files to upload\n--exec: command to execute after upload (required)")
 	}
 
-	// File upload mode - support multiple files
-	if fs.NArg() < 1 {
-		return fmt.Errorf("local file required (or use -c for inline command)")
+	if *execCmd == "" {
+		return fmt.Errorf("--exec flag is required\nusage: gssh run file1 [file2 ...] --exec \"command\"")
 	}
 
 	localFiles := fs.Args()
@@ -910,73 +883,10 @@ func handleRunScript(args []string, socketPath string) error {
 		uploadedFiles = append(uploadedFiles, remoteFile)
 	}
 
-	// If --exec command is specified, execute it
-	if *execCmd != "" {
-		execParams := protocol.ExecParams{
-			SessionID: *sessionID,
-			Command:   *execCmd,
-			Timeout:   *timeout,
-		}
-
-		result, err := sendRequest(socketPath, "exec", execParams)
-		if err != nil {
-			return err
-		}
-
-		var execResult protocol.ExecResult
-		if err := json.Unmarshal(result, &execResult); err != nil {
-			return fmt.Errorf("failed to parse result: %w", err)
-		}
-
-		fmt.Print(execResult.Stdout)
-		if execResult.Stderr != "" {
-			fmt.Fprintf(os.Stderr, "%s", execResult.Stderr)
-		}
-
-		// Clean up if requested
-		if *cleanup {
-			for _, remoteFile := range uploadedFiles {
-				rmCmd := fmt.Sprintf("rm -f %s", remoteFile)
-				execParams := protocol.ExecParams{
-					SessionID: *sessionID,
-					Command:   rmCmd,
-				}
-				sendRequest(socketPath, "exec", execParams) // Ignore errors on cleanup
-			}
-		}
-
-		if execResult.ExitCode != 0 {
-			os.Exit(execResult.ExitCode)
-		}
-
-		return nil
-	}
-
-	// Legacy mode: execute the first file as a script (for backward compatibility)
-	// Only works with single file in this mode
-	if len(uploadedFiles) > 1 {
-		return fmt.Errorf("multiple files require --exec flag to specify which file to execute")
-	}
-
-	remoteFile := uploadedFiles[0]
-
-	// Make it executable
-	chmodCmd := fmt.Sprintf("chmod +x %s", remoteFile)
+	// Execute the command after uploading files
 	execParams := protocol.ExecParams{
 		SessionID: *sessionID,
-		Command:   chmodCmd,
-		Timeout:   *timeout,
-	}
-
-	_, err := sendRequest(socketPath, "exec", execParams)
-	if err != nil {
-		return fmt.Errorf("failed to make file executable: %w", err)
-	}
-
-	// Execute the file
-	execParams = protocol.ExecParams{
-		SessionID: *sessionID,
-		Command:   remoteFile,
+		Command:   *execCmd,
 		Timeout:   *timeout,
 	}
 
@@ -995,13 +905,17 @@ func handleRunScript(args []string, socketPath string) error {
 		fmt.Fprintf(os.Stderr, "%s", execResult.Stderr)
 	}
 
-	// Clean up remote file
-	rmCmd := fmt.Sprintf("rm -f %s", remoteFile)
-	execParams = protocol.ExecParams{
-		SessionID: *sessionID,
-		Command:   rmCmd,
+	// Clean up if requested
+	if *cleanup {
+		for _, remoteFile := range uploadedFiles {
+			rmCmd := fmt.Sprintf("rm -f %s", remoteFile)
+			execParams := protocol.ExecParams{
+				SessionID: *sessionID,
+				Command:   rmCmd,
+			}
+			sendRequest(socketPath, "exec", execParams) // Ignore errors on cleanup
+		}
 	}
-	sendRequest(socketPath, "exec", execParams) // Ignore errors on cleanup
 
 	if execResult.ExitCode != 0 {
 		os.Exit(execResult.ExitCode)
@@ -1405,9 +1319,7 @@ Usage:
   gssh sync [-s session_id] -put <local> <remote>
   gssh sync [-s session_id] -get <remote> <local>
   gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
-  gssh run [-s session_id] [-d remote_dir] <local_file> [args...]
-  gssh run [-s session_id] -c "command"
-  gssh run [-s session_id] <local_file>... -d <remote_dir> --exec "command" [--cleanup]
+  gssh run [-s session_id] <local_file>... [-d remote_dir] --exec "command" [--cleanup]
   gssh workflow create <name>
   gssh workflow list
   gssh workflow show <name>
@@ -1466,9 +1378,7 @@ Examples:
   gssh forward -l 8080 -r 80
   gssh scp -put local.txt /home/user/remote.txt
   gssh sync -put local_dir /home/user/remote_dir
-  gssh run deploy.sh
-  gssh run -s <session_id> deploy.sh arg1 arg2
-  gssh run -c "python3 -c 'print(\"hello\")'"
+  gssh run deploy.sh --exec "./deploy.sh"
   gssh run code.tar.gz -d /home/user/project --exec "tar xzf code.tar.gz && go test"
   gssh run code.tar.gz go.mod go.sum -d /home/user/project --exec "tar xzf code.tar.gz && go test"
   gssh run package.tar.gz install.sh -d /opt/app --exec "tar xzf package.tar.gz && ./install.sh" --cleanup

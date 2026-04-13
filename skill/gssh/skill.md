@@ -108,17 +108,15 @@ gssh -env .env exec --sudo --sudo-user "www-data" "whoami"
 
 # sudo login shell
 gssh -env .env exec --sudo --sudo-login "whoami"
-
-# 内联命令执行（无需上传文件）
-gssh run -c "python3 -c 'print(123)'"
-gssh run -c "go test ./..."
 ```
 
 ## 文件上传和执行
 
+**注意：`gssh run` 命令必须同时指定文件和 `--exec` 命令。如果只需执行命令，请使用 `gssh exec`。**
+
 ```bash
-# 上传并执行单个文件
-gssh run deploy.sh
+# 上传单个文件，然后执行命令
+gssh run deploy.sh --exec "./deploy.sh"
 
 # 上传多个文件，然后执行命令
 gssh run code.tar.gz go.mod go.sum -d /app --exec "tar xzf code.tar.gz && go test ./..."
@@ -154,18 +152,18 @@ gssh workflow delete deploy
 name: deploy
 env: .env.prod              # 默认环境文件
 steps:
-  - name: "Upload"
-    exec: code.tar.gz -d /app --exec "tar xzf code.tar.gz"
+  - name: "Upload and Extract"
+    exec: "run code.tar.gz -d /app --exec 'tar xzf code.tar.gz'"
     timeout: 60
   
   - name: "Build"
-    exec: -c "cd /app && go build"
+    exec: "cd /app && go build"
   
   - name: "Test"
-    exec: -c "cd /app && go test ./..."
+    exec: "cd /app && go test ./..."
   
   - name: "Deploy"
-    exec: -c "systemctl restart myapp"
+    exec: "systemctl restart myapp"
 ```
 
 ## 文件传输
