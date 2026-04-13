@@ -1071,6 +1071,8 @@ func handleWorkflow(args []string, socketPath string) error {
 		return handleWorkflowEdit(subArgs, wm)
 	case "delete":
 		return handleWorkflowDelete(subArgs, wm)
+	case "logs":
+		return handleWorkflowLogs(subArgs)
 	default:
 		return fmt.Errorf("unknown workflow command: %s", subCmd)
 	}
@@ -1196,11 +1198,21 @@ func handleWorkflowRun(args []string, socketPath string, wm *config.WorkflowMana
 		*sessionID = sm.GetSessionID(*sessionID)
 	}
 
+	// Create workflow log
+	wfLog, err := config.NewWorkflowLog(workflowName, *sessionID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to create log: %v\n", err)
+	}
+
 	fmt.Printf("Running workflow: %s\n", workflowName)
+	fmt.Printf("Log: %s\n", wfLog.GetLogPath())
 	fmt.Println(strings.Repeat("-", 60))
 
 	for i, step := range workflow.Steps {
-		fmt.Printf("\n[%d/%d] %s\n", i+1, len(workflow.Steps), step.Name)
+		stepNum := i + 1
+		fmt.Printf("\n[%d/%d] %s\n", stepNum, len(workflow.Steps), step.Name)
+
+		stepLog := wfLog.AddStepLog(stepNum, step.Name, step.Exec)
 
 		// Determine env file
 		envFile := workflow.Env
@@ -1226,13 +1238,29 @@ func handleWorkflowRun(args []string, socketPath string, wm *config.WorkflowMana
 
 		// Execute step using exec handler
 		if err := handleExec(execCmd, socketPath); err != nil {
-			fmt.Fprintf(os.Stderr, "\nError in step %q: %v\n", step.Name, err)
-			return fmt.Errorf("workflow failed at step %d (%s)", i+1, step.Name)
+			// Parse error for better diagnostics
+			wfLog.CompleteStep(stepLog, 1, "", err.Error())
+
+			fmt.Fprintf(os.Stderr, "\n")
+			fmt.Fprintf(os.Stderr, "❌ FAILED at step %d (%s)\n", stepNum, step.Name)
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "\nTo debug, check the log:\n")
+			fmt.Fprintf(os.Stderr, "  cat %s\n", wfLog.GetLogPath())
+			fmt.Fprintf(os.Stderr, "\nOr view all logs:\n")
+			fmt.Fprintf(os.Stderr, "  gssh workflow logs %s\n", workflowName)
+
+			wfLog.Finalize(false)
+			return fmt.Errorf("workflow failed at step %d (%s)", stepNum, step.Name)
 		}
+
+		wfLog.CompleteStep(stepLog, 0, "", "")
 	}
 
+	wfLog.Finalize(true)
+
 	fmt.Println("\n" + strings.Repeat("-", 60))
-	fmt.Printf("Workflow %q completed successfully\n", workflowName)
+	fmt.Printf("✅ Workflow %q completed successfully\n", workflowName)
+	fmt.Printf("Log saved: %s\n", wfLog.GetLogPath())
 
 	return nil
 }
@@ -1267,6 +1295,65 @@ func handleWorkflowEdit(args []string, wm *config.WorkflowManager) error {
 	}
 
 	fmt.Printf("Workflow %q updated\n", name)
+	return nil
+}
+
+func handleWorkflowLogs(args []string) error {
+	lm, err := config.NewLogManager()
+	if err != nil {
+		return err
+	}
+
+	if len(args) < 1 {
+		return fmt.Errorf("workflow name required")
+	}
+
+	workflowName := args[0]
+
+	// If --tail or specific log file provided
+	var tail bool
+	var logFile string
+
+	if len(args) > 1 {
+		if args[1] == "--tail" || args[1] == "-f" {
+			tail = true
+		} else {
+			logFile = args[1]
+		}
+	}
+
+	// If no specific log file, get the latest one
+	if logFile == "" {
+		var err error
+		logFile, err = lm.GetLatestLog(workflowName)
+		if err != nil {
+			// Try to show available logs
+			logs, err2 := lm.GetLogsForWorkflow(workflowName)
+			if err2 == nil && len(logs) > 0 {
+				fmt.Printf("Available logs for %q:\n", workflowName)
+				for _, l := range logs {
+					fmt.Printf("  %s\n", l)
+				}
+				return fmt.Errorf("no latest log found, specify one from above")
+			}
+			return err
+		}
+	}
+
+	// Read and display log
+	content, err := lm.ReadLog(logFile)
+	if err != nil {
+		return err
+	}
+
+	fmt.Println(content)
+
+	if tail {
+		fmt.Println("\n(Press Ctrl+C to exit)")
+		// Note: Real tail -f would require more complex implementation
+		// For now just show the content once
+	}
+
 	return nil
 }
 
@@ -1327,6 +1414,7 @@ Usage:
   gssh workflow run <name> [-s session_id]
   gssh workflow edit <name>
   gssh workflow delete <name>
+  gssh workflow logs <name> [log_file]
   gssh shutdown
   gssh restart
   gssh update
@@ -1390,6 +1478,8 @@ Examples:
   gssh workflow run deploy -s prod
   gssh workflow edit deploy
   gssh workflow delete deploy
+  gssh workflow logs deploy              # View latest log
+  gssh workflow logs deploy deploy_2024-01-01_12-00-00.log  # View specific log
   gssh shutdown
   gssh restart
 
