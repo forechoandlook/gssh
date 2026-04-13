@@ -8,11 +8,28 @@ version: 2.0.0
 
 ## 安装
 
+**方式 1: npm（推荐）**
 ```bash
 npm install -g @zzzwy/gssh
-# 更新
+```
+
+**方式 2: 直接安装脚本（不需要 npm）**
+```bash
+curl -sSL https://github.com/forechoandlook/public_tools/releases/download/gssh-latest/install.sh | bash
+```
+
+## 更新
+
+```bash
+# gssh update 会自动从 GitHub 检查新版本
+# 如果有更新，会下载并替换本地的二进制文件
 gssh update
 ```
+
+**版本信息说明**
+- 版本格式：`tag+commit_short_hash`，例如 `2.0.1+ceb4061`
+- `gssh --version` 显示完整版本号
+- `gssh update` 会比对本地和远程版本，相同则提示已是最新，不同则自动更新
 
 ## 启动
 

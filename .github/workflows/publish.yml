@@ -55,12 +55,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Get version
+      - name: Get version and commit
         id: version
         run: |
           VERSION="${GITHUB_REF#refs/tags/v}"
+          COMMIT_SHORT="${GITHUB_SHA::7}"
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "Publishing version: $VERSION"
+          echo "COMMIT_SHORT=$COMMIT_SHORT" >> $GITHUB_OUTPUT
+          echo "Publishing version: $VERSION ($COMMIT_SHORT)"
 
       - name: Build
         env:
@@ -68,8 +70,8 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: '0'
         run: |
-          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o "bin/gssh${{ matrix.ext }}" ./cmd/gssh
-          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }}" -o "bin/gssh-daemon${{ matrix.ext }}" ./cmd/daemon
+          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }} -X main.commit=${{ steps.version.outputs.COMMIT_SHORT }}" -o "bin/gssh${{ matrix.ext }}" ./cmd/gssh
+          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }} -X main.commit=${{ steps.version.outputs.COMMIT_SHORT }}" -o "bin/gssh-daemon${{ matrix.ext }}" ./cmd/daemon
 
       - name: Create platform package
         run: |
@@ -118,12 +120,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Get version
+      - name: Get version and commit
         id: version
         run: |
           VERSION="${GITHUB_REF#refs/tags/v}"
+          COMMIT_SHORT="${GITHUB_SHA::7}"
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "Publishing version: $VERSION"
+          echo "COMMIT_SHORT=$COMMIT_SHORT" >> $GITHUB_OUTPUT
+          echo "Publishing version: $VERSION ($COMMIT_SHORT)"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -307,12 +311,13 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           VERSION="${GITHUB_REF#refs/tags/v}"
+          COMMIT_SHORT="${GITHUB_SHA::7}"
           EXT=""
           if [ "$GOOS" = "windows" ]; then
             EXT=".exe"
           fi
-          go build -ldflags="-s -w -X main.version=$VERSION" -o "gssh-${GOOS}-${GOARCH}${EXT}" ./cmd/gssh
-          go build -ldflags="-s -w" -o "gssh-daemon-${GOOS}-${GOARCH}${EXT}" ./cmd/daemon
+          go build -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT_SHORT" -o "gssh-${GOOS}-${GOARCH}${EXT}" ./cmd/gssh
+          go build -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT_SHORT" -o "gssh-daemon-${GOOS}-${GOARCH}${EXT}" ./cmd/daemon
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
@@ -323,3 +328,127 @@ jobs:
             gssh-daemon-${{ matrix.goos }}-${{ matrix.goarch }}*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Publish to forechoandlook/public_tools
+  publish-public-tools:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Get version and commit
+        id: version
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          COMMIT_SHORT="${GITHUB_SHA::7}"
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          echo "COMMIT_SHORT=$COMMIT_SHORT" >> $GITHUB_OUTPUT
+          echo "Publishing to public_tools: $VERSION ($COMMIT_SHORT)"
+
+      - name: Build binaries for all platforms
+        run: |
+          VERSION="${{ steps.version.outputs.VERSION }}"
+          COMMIT_SHORT="${{ steps.version.outputs.COMMIT_SHORT }}"
+
+          # Build for 4 platforms: linux/darwin × amd64/arm64
+          for platform_tuple in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
+            GOOS=$(echo $platform_tuple | awk '{print $1}')
+            GOARCH=$(echo $platform_tuple | awk '{print $2}')
+            PLATFORM="${GOOS}-${GOARCH}"
+
+            echo "Building for $PLATFORM..."
+
+            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH \
+              go build -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT_SHORT" \
+              -o "gssh-${PLATFORM}" ./cmd/gssh
+
+            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH \
+              go build -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT_SHORT" \
+              -o "gssh-daemon-${PLATFORM}" ./cmd/daemon
+          done
+
+      - name: Package binaries as tar.gz
+        run: |
+          for platform_tuple in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
+            GOOS=$(echo $platform_tuple | awk '{print $1}')
+            GOARCH=$(echo $platform_tuple | awk '{print $2}')
+            PLATFORM="${GOOS}-${GOARCH}"
+
+            echo "Packaging $PLATFORM..."
+            tar -czf "gssh-${PLATFORM}.tar.gz" "gssh-${PLATFORM}" "gssh-daemon-${PLATFORM}"
+          done
+
+      - name: Create version file
+        run: |
+          VERSION="${{ steps.version.outputs.VERSION }}"
+          COMMIT_SHORT="${{ steps.version.outputs.COMMIT_SHORT }}"
+          echo "${VERSION}+${COMMIT_SHORT}" > version
+
+      - name: Copy install and uninstall scripts
+        run: |
+          cp install.sh .
+          cp uninstall.sh .
+
+      - name: Create versioned release in public_tools
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          VERSION="${{ steps.version.outputs.VERSION }}"
+          gh release edit "gssh-v${VERSION}" --repo forechoandlook/public_tools \
+            --title "gssh v${VERSION}" \
+            --notes "gssh v${VERSION} release" \
+          || gh release create "gssh-v${VERSION}" --repo forechoandlook/public_tools \
+            --title "gssh v${VERSION}" \
+            --notes "gssh v${VERSION} release"
+
+          gh release upload "gssh-v${VERSION}" --repo forechoandlook/public_tools --clobber \
+            gssh-linux-amd64.tar.gz \
+            gssh-linux-arm64.tar.gz \
+            gssh-darwin-amd64.tar.gz \
+            gssh-darwin-arm64.tar.gz \
+            install.sh \
+            uninstall.sh
+
+      - name: Update gssh-latest release in public_tools
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          VERSION="${{ steps.version.outputs.VERSION }}"
+          gh release edit "gssh-latest" --repo forechoandlook/public_tools \
+            --title "gssh (latest: v${VERSION})" \
+            --notes "Latest release — v${VERSION}" \
+          || gh release create "gssh-latest" --repo forechoandlook/public_tools \
+            --title "gssh (latest: v${VERSION})" \
+            --notes "Latest release — v${VERSION}" \
+            --prerelease
+
+          gh release upload "gssh-latest" --repo forechoandlook/public_tools --clobber \
+            version \
+            gssh-linux-amd64.tar.gz \
+            gssh-linux-arm64.tar.gz \
+            gssh-darwin-amd64.tar.gz \
+            gssh-darwin-arm64.tar.gz \
+            install.sh \
+            uninstall.sh
+
+      - name: Sync docs to public_tools
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          git clone https://x-access-token:${GITHUB_TOKEN}@github.com/forechoandlook/public_tools.git _public_tools
+          mkdir -p _public_tools/skills/gssh
+          cp skill/gssh/skill.md _public_tools/skills/gssh/
+          cp README.md _public_tools/gssh.md
+          cd _public_tools
+          git config user.email "ci@github.com"
+          git config user.name "GitHub Actions"
+          git add skills/gssh/skill.md gssh.md
+          git diff --cached --quiet || git commit -m "sync: gssh docs from v${{ steps.version.outputs.VERSION }}"
+          git push
