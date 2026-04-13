@@ -8,8 +8,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -18,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"gssh/internal/client"
 	"gssh/internal/config"
@@ -109,6 +112,8 @@ func main() {
 		err = handleRestart(socketPath)
 	case "update":
 		err = handleUpdate()
+	case "feedback":
+		err = handleFeedback(subArgs, socketPath)
 	case "help":
 		printUsage()
 	default:
@@ -1485,6 +1490,8 @@ Usage:
   gssh workflow edit <name>
   gssh workflow delete <name>
   gssh workflow logs <name> [log_file]
+  gssh feedback [--type bug|feature|general] [--open] <description>
+  gssh feedback [--type bug|feature|general] --open      # Open last feedback as GitHub issue
   gssh shutdown
   gssh restart
   gssh update
@@ -1524,6 +1531,8 @@ Options:
   --exec command       Execute command after file upload (e.g., 'tar xzf file.tar.gz && go test')
   --cleanup            Delete uploaded file after execution (only with --exec)
   -v, --version        Show version
+  --type               Feedback type: bug, feature, or general (default: general)
+  --open               Open GitHub issue in browser with pre-filled content
 
 Examples:
   gssh connect -u admin -h 192.168.1.1 -P password
@@ -1548,6 +1557,9 @@ Examples:
   gssh workflow delete deploy
   gssh workflow logs deploy              # View latest log
   gssh workflow logs deploy deploy_2024-01-01_12-00-00.log  # View specific log
+  gssh feedback "exec sudo 命令有时挂起"   # Record feedback locally
+  gssh feedback --type bug "daemon crash" --open  # Record and open GitHub issue
+  gssh feedback --open                   # Open last feedback as GitHub issue
   gssh shutdown
   gssh restart
 
@@ -1556,6 +1568,186 @@ SSH Config Support:
   gssh connect my_host_alias
   This will automatically read User, Hostname, Port, and IdentityFile from config.
 `, version)
+}
+
+// FeedbackEntry represents a feedback record
+type FeedbackEntry struct {
+	ID          string `json:"id"`
+	Timestamp   string `json:"timestamp"`
+	Type        string `json:"type"`
+	Description string `json:"description"`
+	Version     string `json:"version"`
+	OS          string `json:"os"`
+	Arch        string `json:"arch"`
+	SessionInfo string `json:"session_info,omitempty"`
+}
+
+// generateFeedbackID creates a unique feedback ID
+func generateFeedbackID() string {
+	// Format: fb_YYYYMMDD_random6chars
+	t := time.Now()
+	dateStr := t.Format("20060102")
+
+	// Simple random hex string (6 chars)
+	randNum := rand.Intn(0xFFFFFF)
+	randStr := fmt.Sprintf("%06x", randNum)
+
+	return fmt.Sprintf("fb_%s_%s", dateStr, randStr)
+}
+
+// buildFeedbackEntry collects system context
+func buildFeedbackEntry(description string, feedbackType string, sessionID string, socketPath string) FeedbackEntry {
+	entry := FeedbackEntry{
+		ID:          generateFeedbackID(),
+		Timestamp:   time.Now().UTC().Format(time.RFC3339),
+		Type:        feedbackType,
+		Description: description,
+		Version:     fmt.Sprintf("%s+%s", version, commit),
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+	}
+
+	// Try to get session info from daemon
+	if _, err := net.Dial("tcp", socketPath); err == nil {
+		result, err := sendRequest(socketPath, "list", map[string]interface{}{})
+		if err == nil {
+			var sessions []protocol.Session
+			if err := json.Unmarshal(result, &sessions); err == nil {
+				entry.SessionInfo = fmt.Sprintf("%d active sessions", len(sessions))
+			}
+		}
+	}
+
+	return entry
+}
+
+// appendFeedback writes entry to JSONL file
+func appendFeedback(entry FeedbackEntry) error {
+	dir, err := config.GetGsshConfigDir()
+	if err != nil {
+		return err
+	}
+
+	path := filepath.Join(dir, "feedback.jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+
+	_, err = fmt.Fprintf(f, "%s\n", line)
+	return err
+}
+
+// openGitHubIssue opens GitHub issue page in browser with pre-filled content
+func openGitHubIssue(entry FeedbackEntry) error {
+	// Build the issue title (truncate description to 60 chars)
+	desc := entry.Description
+	if len(desc) > 60 {
+		desc = desc[:60] + "..."
+	}
+	title := fmt.Sprintf("[gssh] %s: %s", entry.Type, desc)
+
+	// Build the issue body
+	body := fmt.Sprintf(`**Version**: %s
+**OS**: %s/%s
+**Type**: %s
+
+**Description**:
+%s
+
+---
+Recorded: %s (ID: %s)`, entry.Version, entry.OS, entry.Arch, entry.Type, entry.Description, entry.Timestamp, entry.ID)
+
+	if entry.SessionInfo != "" {
+		body = body + fmt.Sprintf("\n**Context**: %s", entry.SessionInfo)
+	}
+
+	// URL encode and construct GitHub URL
+	base := "https://github.com/forechoandlook/public_tools/issues/new"
+	params := url.Values{}
+	params.Set("title", title)
+	params.Set("body", body)
+	params.Set("labels", "gssh")
+
+	githubURL := base + "?" + params.Encode()
+
+	// Open in browser
+	var cmd *exec.Cmd
+	if runtime.GOOS == "darwin" {
+		cmd = exec.Command("open", githubURL)
+	} else {
+		cmd = exec.Command("xdg-open", githubURL)
+	}
+
+	return cmd.Run()
+}
+
+// handleFeedback processes the feedback command
+func handleFeedback(args []string, socketPath string) error {
+	fs := flag.NewFlagSet("feedback", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+
+	feedbackType := fs.String("type", "general", "Feedback type: bug|feature|general")
+	openIssue := fs.Bool("open", false, "Open GitHub issue in browser")
+	fs.Parse(args)
+
+	description := strings.Join(fs.Args(), " ")
+
+	// If only --open flag, open without saving
+	if *openIssue && description == "" {
+		// Try to read last feedback entry
+		dir, err := config.GetGsshConfigDir()
+		if err != nil {
+			return fmt.Errorf("failed to get config dir: %v", err)
+		}
+
+		path := filepath.Join(dir, "feedback.jsonl")
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("no feedback found. Please provide a description: gssh feedback <description>")
+		}
+
+		// Get last line
+		lines := strings.Split(string(content), "\n")
+		var lastEntry FeedbackEntry
+		for i := len(lines) - 1; i >= 0; i-- {
+			if lines[i] == "" {
+				continue
+			}
+			if err := json.Unmarshal([]byte(lines[i]), &lastEntry); err == nil {
+				return openGitHubIssue(lastEntry)
+			}
+		}
+		return fmt.Errorf("failed to parse feedback entries")
+	}
+
+	// Require description unless --open was used
+	if description == "" {
+		return fmt.Errorf("usage: gssh feedback [--type bug|feature|general] [--open] <description>")
+	}
+
+	// Build and save entry
+	entry := buildFeedbackEntry(description, *feedbackType, "", socketPath)
+	if err := appendFeedback(entry); err != nil {
+		return err
+	}
+
+	fmt.Printf("Feedback saved (ID: %s)\n", entry.ID)
+
+	// Open issue if requested
+	if *openIssue {
+		fmt.Println("Opening GitHub issue...")
+		return openGitHubIssue(entry)
+	}
+
+	fmt.Println("Use 'gssh feedback --open' to file a GitHub issue.")
+	return nil
 }
 
 // Restore terminal on exit
