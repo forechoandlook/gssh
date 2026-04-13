@@ -95,6 +95,8 @@ func main() {
 		err = handleSFTP(subArgs, socketPath)
 	case "run":
 		err = handleRunScript(subArgs, socketPath)
+	case "workflow":
+		err = handleWorkflow(subArgs, socketPath)
 	case "shutdown":
 		err = handleShutdown(socketPath)
 	case "restart":
@@ -1043,6 +1045,256 @@ func handleUpdate() error {
 	return nil
 }
 
+func handleWorkflow(args []string, socketPath string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("workflow command required: create|list|show|run|edit|delete")
+	}
+
+	subCmd := args[0]
+	subArgs := args[1:]
+
+	wm, err := config.NewWorkflowManager()
+	if err != nil {
+		return fmt.Errorf("failed to initialize workflow manager: %w", err)
+	}
+
+	switch subCmd {
+	case "create":
+		return handleWorkflowCreate(subArgs, wm)
+	case "list":
+		return handleWorkflowList(wm)
+	case "show":
+		return handleWorkflowShow(subArgs, wm)
+	case "run":
+		return handleWorkflowRun(subArgs, socketPath, wm)
+	case "edit":
+		return handleWorkflowEdit(subArgs, wm)
+	case "delete":
+		return handleWorkflowDelete(subArgs, wm)
+	default:
+		return fmt.Errorf("unknown workflow command: %s", subCmd)
+	}
+}
+
+func handleWorkflowCreate(args []string, wm *config.WorkflowManager) error {
+	if len(args) < 1 {
+		return fmt.Errorf("workflow name required")
+	}
+
+	name := args[0]
+
+	// Check if workflow already exists
+	if _, err := wm.LoadWorkflow(name); err == nil {
+		return fmt.Errorf("workflow %q already exists", name)
+	}
+
+	// For now, create an empty workflow with instructions
+	workflow := &config.Workflow{
+		Name: name,
+		Steps: []config.WorkflowStep{
+			{
+				Name: "example",
+				Exec: "echo 'Replace this with your command'",
+			},
+		},
+	}
+
+	if err := wm.SaveWorkflow(name, workflow); err != nil {
+		return err
+	}
+
+	filePath := wm.GetWorkflowPath(name)
+	fmt.Printf("Created workflow: %s\n", name)
+	fmt.Printf("Edit %s to add your workflow steps\n", filePath)
+	fmt.Printf("\nWorkflow format (YAML):\n")
+	fmt.Printf(`name: %s
+steps:
+  - name: "Step 1 name"
+    exec: "command to execute"
+    env: ".env.prod"        # optional
+    timeout: 30             # optional
+
+  - name: "Step 2 name"
+    exec: "another command"
+`, name)
+
+	return nil
+}
+
+func handleWorkflowList(wm *config.WorkflowManager) error {
+	workflows, err := wm.ListWorkflows()
+	if err != nil {
+		return err
+	}
+
+	if len(workflows) == 0 {
+		fmt.Println("No workflows found")
+		return nil
+	}
+
+	fmt.Println("Available Workflows:")
+	for _, wf := range workflows {
+		fmt.Printf("  - %s\n", wf)
+	}
+
+	return nil
+}
+
+func handleWorkflowShow(args []string, wm *config.WorkflowManager) error {
+	if len(args) < 1 {
+		return fmt.Errorf("workflow name required")
+	}
+
+	name := args[0]
+	workflow, err := wm.LoadWorkflow(name)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Workflow: %s\n", workflow.Name)
+	fmt.Printf("Steps: %d\n", len(workflow.Steps))
+	if workflow.Env != "" {
+		fmt.Printf("Default Env: %s\n", workflow.Env)
+	}
+	fmt.Println("\nSteps:")
+
+	for i, step := range workflow.Steps {
+		fmt.Printf("  %d. %s\n", i+1, step.Name)
+		fmt.Printf("     Command: %s\n", step.Exec)
+		if step.Env != "" {
+			fmt.Printf("     Env: %s\n", step.Env)
+		}
+		if step.Timeout > 0 {
+			fmt.Printf("     Timeout: %d s\n", step.Timeout)
+		}
+	}
+
+	return nil
+}
+
+func handleWorkflowRun(args []string, socketPath string, wm *config.WorkflowManager) error {
+	fs := flag.NewFlagSet("workflow run", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+
+	sessionID := fs.String("s", "", "Session ID or alias")
+
+	fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("workflow name required")
+	}
+
+	workflowName := fs.Arg(0)
+	workflow, err := wm.LoadWorkflow(workflowName)
+	if err != nil {
+		return err
+	}
+
+	// Resolve session ID using session manager
+	sm, err := config.NewSessionManager()
+	if err == nil {
+		*sessionID = sm.GetSessionID(*sessionID)
+	}
+
+	fmt.Printf("Running workflow: %s\n", workflowName)
+	fmt.Println(strings.Repeat("-", 60))
+
+	for i, step := range workflow.Steps {
+		fmt.Printf("\n[%d/%d] %s\n", i+1, len(workflow.Steps), step.Name)
+
+		// Determine env file
+		envFile := workflow.Env
+		if step.Env != "" {
+			envFile = step.Env
+		}
+
+		// Load env variables if specified
+		if envFile != "" {
+			if err := config.LoadEnv(envFile); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: failed to load env %s: %v\n", envFile, err)
+			}
+		}
+
+		// Build exec command with proper parameters
+		execCmd := []string{step.Exec}
+		if *sessionID != "" {
+			execCmd = append([]string{"-s", *sessionID}, execCmd...)
+		}
+		if step.Timeout > 0 {
+			execCmd = append([]string{"-t", fmt.Sprintf("%d", step.Timeout)}, execCmd...)
+		}
+
+		// Execute step using exec handler
+		if err := handleExec(execCmd, socketPath); err != nil {
+			fmt.Fprintf(os.Stderr, "\nError in step %q: %v\n", step.Name, err)
+			return fmt.Errorf("workflow failed at step %d (%s)", i+1, step.Name)
+		}
+	}
+
+	fmt.Println("\n" + strings.Repeat("-", 60))
+	fmt.Printf("Workflow %q completed successfully\n", workflowName)
+
+	return nil
+}
+
+func handleWorkflowEdit(args []string, wm *config.WorkflowManager) error {
+	if len(args) < 1 {
+		return fmt.Errorf("workflow name required")
+	}
+
+	name := args[0]
+
+	// Check if workflow exists
+	if _, err := wm.LoadWorkflow(name); err != nil {
+		return err
+	}
+
+	filePath := wm.GetWorkflowPath(name)
+
+	// Try to open with $EDITOR
+	editor := os.Getenv("EDITOR")
+	if editor == "" {
+		editor = "vi" // Fallback to vi
+	}
+
+	cmd := exec.Command(editor, filePath)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to edit workflow: %w", err)
+	}
+
+	fmt.Printf("Workflow %q updated\n", name)
+	return nil
+}
+
+func handleWorkflowDelete(args []string, wm *config.WorkflowManager) error {
+	if len(args) < 1 {
+		return fmt.Errorf("workflow name required")
+	}
+
+	name := args[0]
+
+	// Confirm deletion
+	fmt.Printf("Delete workflow %q? (y/N): ", name)
+	var response string
+	fmt.Scanln(&response)
+
+	if strings.ToLower(response) != "y" {
+		fmt.Println("Cancelled")
+		return nil
+	}
+
+	if err := wm.DeleteWorkflow(name); err != nil {
+		return err
+	}
+
+	fmt.Printf("Deleted workflow: %s\n", name)
+	return nil
+}
+
 func printUsage() {
 	fmt.Printf(`gssh - SSH Session Manager for Agents v%s
 
@@ -1069,6 +1321,12 @@ Usage:
   gssh run [-s session_id] [-d remote_dir] <local_file> [args...]
   gssh run [-s session_id] -c "command"
   gssh run [-s session_id] <local_file>... -d <remote_dir> --exec "command" [--cleanup]
+  gssh workflow create <name>
+  gssh workflow list
+  gssh workflow show <name>
+  gssh workflow run <name> [-s session_id]
+  gssh workflow edit <name>
+  gssh workflow delete <name>
   gssh shutdown
   gssh restart
   gssh update
@@ -1126,6 +1384,12 @@ Examples:
   gssh run code.tar.gz -d /home/user/project --exec "tar xzf code.tar.gz && go test"
   gssh run code.tar.gz go.mod go.sum -d /home/user/project --exec "tar xzf code.tar.gz && go test"
   gssh run package.tar.gz install.sh -d /opt/app --exec "tar xzf package.tar.gz && ./install.sh" --cleanup
+  gssh workflow create deploy
+  gssh workflow list
+  gssh workflow show deploy
+  gssh workflow run deploy -s prod
+  gssh workflow edit deploy
+  gssh workflow delete deploy
   gssh shutdown
   gssh restart
 
