@@ -404,6 +404,7 @@ jobs:
             --notes "gssh v${VERSION} release"
 
           gh release upload "gssh-v${VERSION}" --repo forechoandlook/public_tools --clobber \
+            version \
             gssh-linux-amd64.tar.gz \
             gssh-linux-arm64.tar.gz \
             gssh-darwin-amd64.tar.gz \
@@ -439,7 +440,7 @@ jobs:
         run: |
           git clone https://x-access-token:${GITHUB_TOKEN}@github.com/forechoandlook/public_tools.git _public_tools
           mkdir -p _public_tools/skills/gssh
-          cp skill/gssh/skill.md _public_tools/skills/gssh/
+          cp -r skill/gssh _public_tools/skills/
           cp README.md _public_tools/gssh.md
           cd _public_tools
           git config user.email "ci@github.com"
