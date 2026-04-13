@@ -9,10 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 
+	"gssh/internal/client"
 	"gssh/internal/protocol"
 
 	"golang.org/x/term"
@@ -78,6 +80,8 @@ func main() {
 		err = handleSCP(subArgs, socketPath)
 	case "sftp":
 		err = handleSFTP(subArgs, socketPath)
+	case "run-script":
+		err = handleRunScript(subArgs, socketPath)
 	case "shutdown":
 		err = handleShutdown(socketPath)
 	case "restart":
@@ -96,6 +100,27 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// isIPAddress checks if a string looks like an IP address
+func isIPAddress(host string) bool {
+	// Check for IPv4 pattern
+	parts := strings.Split(host, ".")
+	if len(parts) == 4 {
+		for _, part := range parts {
+			if part == "" {
+				return false
+			}
+			for _, ch := range part {
+				if ch < '0' || ch > '9' {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	// Check for IPv6 (simplistic: contains :)
+	return strings.Contains(host, ":")
 }
 
 // readPassword reads password from terminal without echo
@@ -254,8 +279,33 @@ func handleConnect(args []string, socketPath string) error {
 
 	fs.Parse(args)
 
-	if *user == "" || *host == "" {
-		return fmt.Errorf("user and host are required")
+	// Support positional argument as host alias or target host
+	if fs.NArg() > 0 && *host == "" {
+		*host = fs.Arg(0)
+	}
+
+	if *host == "" {
+		return fmt.Errorf("host is required")
+	}
+
+	// Try to load SSH config if user/port/keypath not explicitly provided
+	// Check if host looks like a config alias (no dots, not an IP)
+	if !isIPAddress(*host) && *user == "" && *port == 22 && *keyPath == "" {
+		sshCfg, err := client.ParseSSHConfig(*host)
+		if err == nil {
+			// Successfully loaded from SSH config
+			*user = sshCfg.User
+			*host = sshCfg.Hostname
+			*port = sshCfg.Port
+			if sshCfg.IdentityFile != "" && *keyPath == "" {
+				*keyPath = sshCfg.IdentityFile
+			}
+		}
+		// If parsing fails, continue with manual args (might be hostname or IP)
+	}
+
+	if *user == "" {
+		return fmt.Errorf("user is required (specify with -u or in SSH config)")
 	}
 
 	if *password == "" && *askPassword {
@@ -676,6 +726,98 @@ func handleSFTP(args []string, socketPath string) error {
 	return nil
 }
 
+func handleRunScript(args []string, socketPath string) error {
+	fs := flag.NewFlagSet("run-script", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+
+	sessionID := fs.String("s", "", "Session ID")
+	timeout := fs.Int("t", 0, "Timeout in seconds (0 = no timeout)")
+
+	fs.Parse(args)
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("local script file required")
+	}
+
+	localFile := fs.Arg(0)
+	scriptArgs := fs.Args()[1:]
+
+	// Read the local file
+	fileContent, err := os.ReadFile(localFile)
+	if err != nil {
+		return fmt.Errorf("failed to read script file: %w", err)
+	}
+
+	// Generate a unique remote path using the script filename
+	remoteFile := "/tmp/" + filepath.Base(localFile) + fmt.Sprintf(".%d", os.Getpid())
+
+	// First, write the script content to remote
+	writeCmd := fmt.Sprintf("cat > %s << 'EOF'\n%s\nEOF", remoteFile, string(fileContent))
+	params := protocol.ExecParams{
+		SessionID: *sessionID,
+		Command:   writeCmd,
+		Timeout:   *timeout,
+	}
+
+	_, err = sendRequest(socketPath, "exec", params)
+	if err != nil {
+		return fmt.Errorf("failed to write script to remote: %w", err)
+	}
+
+	// Make it executable
+	chmodCmd := fmt.Sprintf("chmod +x %s", remoteFile)
+	params = protocol.ExecParams{
+		SessionID: *sessionID,
+		Command:   chmodCmd,
+		Timeout:   *timeout,
+	}
+
+	_, err = sendRequest(socketPath, "exec", params)
+	if err != nil {
+		return fmt.Errorf("failed to make script executable: %w", err)
+	}
+
+	// Execute the script with optional arguments
+	executeCmd := remoteFile
+	if len(scriptArgs) > 0 {
+		executeCmd += " " + strings.Join(scriptArgs, " ")
+	}
+	params = protocol.ExecParams{
+		SessionID: *sessionID,
+		Command:   executeCmd,
+		Timeout:   *timeout,
+	}
+
+	result, err := sendRequest(socketPath, "exec", params)
+	if err != nil {
+		return err
+	}
+
+	var execResult protocol.ExecResult
+	if err := json.Unmarshal(result, &execResult); err != nil {
+		return fmt.Errorf("failed to parse result: %w", err)
+	}
+
+	fmt.Print(execResult.Stdout)
+	if execResult.Stderr != "" {
+		fmt.Fprintf(os.Stderr, "%s", execResult.Stderr)
+	}
+
+	// Clean up remote file
+	rmCmd := fmt.Sprintf("rm -f %s", remoteFile)
+	params = protocol.ExecParams{
+		SessionID: *sessionID,
+		Command:   rmCmd,
+	}
+	sendRequest(socketPath, "exec", params) // Ignore errors on cleanup
+
+	if execResult.ExitCode != 0 {
+		os.Exit(execResult.ExitCode)
+	}
+
+	return nil
+}
+
 func handleShutdown(socketPath string) error {
 	_, err := sendRequest(socketPath, "shutdown", map[string]string{})
 	if err != nil {
@@ -715,6 +857,7 @@ func printUsage() {
 	fmt.Printf(`gssh - SSH Session Manager for Agents v%s
 
 Usage:
+  gssh connect [host_alias]
   gssh connect -u user -h host [-p port] [-i key_path] [-P password] [--ask-pass]
               [-J jump_user@jump_host[:port]] [-JP jump_password] [-Ji jump_key]
   gssh disconnect [session_id]
@@ -730,6 +873,7 @@ Usage:
   gssh sync [-s session_id] -put <local> <remote>
   gssh sync [-s session_id] -get <remote> <local>
   gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
+  gssh run-script [-s session_id] <local_file> [args...]
   gssh shutdown
   gssh restart
   gssh update
@@ -760,6 +904,7 @@ Options:
   -get                 Download (remote -> local)
   -c command           SFTP command (ls, mkdir, rm)
   -p path              Path for SFTP command
+  -t timeout           Timeout in seconds (for exec and run-script)
   -v, --version        Show version
 
 Examples:
@@ -770,8 +915,15 @@ Examples:
   gssh forward -l 8080 -r 80
   gssh scp -put local.txt /home/user/remote.txt
   gssh sync -put local_dir /home/user/remote_dir
+  gssh run-script deploy.sh
+  gssh run-script -s <session_id> script.sh arg1 arg2
   gssh shutdown
   gssh restart
+
+SSH Config Support:
+  For 'gssh connect', you can use host aliases from ~/.ssh/config:
+  gssh connect my_host_alias
+  This will automatically read User, Hostname, Port, and IdentityFile from config.
 `, version)
 }
 
