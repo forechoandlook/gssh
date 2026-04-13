@@ -727,17 +727,49 @@ func handleSFTP(args []string, socketPath string) error {
 }
 
 func handleRunScript(args []string, socketPath string) error {
-	fs := flag.NewFlagSet("run-script", flag.ContinueOnError)
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 
 	sessionID := fs.String("s", "", "Session ID")
 	timeout := fs.Int("t", 0, "Timeout in seconds (0 = no timeout)")
 	remoteDir := fs.String("d", "/tmp", "Remote directory for temporary file")
+	cmdString := fs.String("c", "", "Command string to execute directly (no file upload)")
 
 	fs.Parse(args)
 
+	// If -c flag is used, execute command directly
+	if *cmdString != "" {
+		execParams := protocol.ExecParams{
+			SessionID: *sessionID,
+			Command:   *cmdString,
+			Timeout:   *timeout,
+		}
+
+		result, err := sendRequest(socketPath, "exec", execParams)
+		if err != nil {
+			return err
+		}
+
+		var execResult protocol.ExecResult
+		if err := json.Unmarshal(result, &execResult); err != nil {
+			return fmt.Errorf("failed to parse result: %w", err)
+		}
+
+		fmt.Print(execResult.Stdout)
+		if execResult.Stderr != "" {
+			fmt.Fprintf(os.Stderr, "%s", execResult.Stderr)
+		}
+
+		if execResult.ExitCode != 0 {
+			os.Exit(execResult.ExitCode)
+		}
+
+		return nil
+	}
+
+	// Otherwise, handle file upload
 	if fs.NArg() < 1 {
-		return fmt.Errorf("local file required")
+		return fmt.Errorf("local file required (or use -c for inline command)")
 	}
 
 	localFile := fs.Arg(0)
@@ -877,6 +909,7 @@ Usage:
   gssh sync [-s session_id] -get <remote> <local>
   gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
   gssh run [-s session_id] [-d remote_dir] <local_file> [args...]
+  gssh run [-s session_id] -c "command"
   gssh shutdown
   gssh restart
   gssh update
@@ -905,7 +938,7 @@ Options:
   -R                   Remote port forward (default: local)
   -put                 Upload (local -> remote)
   -get                 Download (remote -> local)
-  -c command           SFTP command (ls, mkdir, rm)
+  -c command           SFTP command (ls, mkdir, rm) OR inline command for run (-c is context-dependent)
   -p path              Path for SFTP command
   -d remote_dir        Remote directory for temp file (default: /tmp, for run command)
   -t timeout           Timeout in seconds (for exec and run commands)
@@ -921,6 +954,8 @@ Examples:
   gssh sync -put local_dir /home/user/remote_dir
   gssh run deploy.sh
   gssh run -s <session_id> deploy.sh arg1 arg2
+  gssh run -c "python3 -c 'print(\"hello\")'"
+  gssh run -c "node -e 'console.log(42)'"
   gssh shutdown
   gssh restart
 

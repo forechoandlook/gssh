@@ -51,14 +51,19 @@ If a host alias is not found in SSH config, `gssh` will treat it as a direct hos
 
 ---
 
-## 2. Quick File Upload and Execute
+## 2. Quick File Upload and Execute (or Inline Commands)
 
 ### Overview
-`gssh run` combines SCP upload, permission setting, execution, and automatic cleanup into a single command. Perfect for quick deployments, running local files remotely without manual steps.
+`gssh run` has two modes:
+1. **File mode**: Upload a local file, execute it, and cleanup
+2. **Inline mode** (`-c` flag): Execute a command string directly without file upload
+
+Perfect for quick deployments, one-liners, and automation without manual steps.
 
 ### Usage
 
-#### Basic Usage
+#### File Mode - Upload and Execute
+
 ```bash
 # Upload and run a local file on remote (using current/default session)
 gssh run deploy.sh
@@ -73,6 +78,25 @@ gssh run -s <session_id> deploy.sh production api-server
 gssh run -d /home/user/scripts deploy.sh
 ```
 
+#### Inline Mode - Execute Command Directly
+
+```bash
+# Run a Python one-liner
+gssh run -c "python3 -c 'import json; print(json.dumps({\"status\": \"ok\"}))'"
+
+# Run a Node.js command
+gssh run -c "node -e 'console.log(Math.random())'"
+
+# Run a shell command
+gssh run -c "date && echo 'Current user:' && whoami"
+
+# Run with pipes and redirection
+gssh run -c "ps aux | grep python | wc -l"
+
+# Specify a session for inline commands
+gssh run -s <session_id> -c "uptime && free -h"
+```
+
 #### How It Works
 1. Uploads the local file to remote directory via SCP
 2. Makes it executable (`chmod +x`)
@@ -82,7 +106,8 @@ gssh run -d /home/user/scripts deploy.sh
 
 #### Options
 - `-s session_id` - Session ID to use (optional, uses default if not specified)
-- `-d remote_dir` - Remote directory for temporary file (default: `/tmp`)
+- `-c command` - Execute inline command directly (no file upload, file mode disabled)
+- `-d remote_dir` - Remote directory for temporary file (default: `/tmp`, only for file mode)
 - `-t timeout` - Timeout in seconds (optional, 0 = no timeout)
 
 #### Example Workflow
@@ -165,7 +190,38 @@ systemctl status app --no-pager
 gssh run healthcheck.sh
 ```
 
-### Example 4: Using SSH Config + Run Command
+### Example 4: Inline Commands (One-Liners)
+
+Quick diagnostics and simple commands without file creation:
+
+```bash
+# Check memory usage
+gssh run -c "free -h"
+
+# Count running Python processes
+gssh run -c "ps aux | grep python | grep -v grep | wc -l"
+
+# Get current date and time
+gssh run -c "date && uptime"
+
+# Check disk space
+gssh run -c "df -h /"
+
+# List recent files
+gssh run -c "ls -lhtr /var/log | tail -20"
+
+# Python one-liner: calculate factorial
+gssh run -c "python3 -c 'import math; print(math.factorial(10))'"
+
+# Node.js one-liner: JSON processing
+gssh run -c "node -e 'console.log(JSON.stringify({test: true}, null, 2))'"
+
+# Monitor CPU in real-time (5 seconds)
+gssh run -c "for i in {1..5}; do echo '=== Iteration' \$i '==='; top -bn1 | head -3; sleep 1; done"
+```
+
+### Example 5: Using SSH Config + Run Command
+
 ```bash
 # ~/.ssh/config
 Host staging-env
@@ -188,4 +244,25 @@ gssh run deploy.sh staging
 gssh connect prod-env
 gssh run -d /opt/scripts deploy.sh production
 gssh run healthcheck.sh
+
+# Or use inline commands for quick checks
+gssh run -c "systemctl status myapp"
+gssh run -c "tail -50 /var/log/app.log"
+```
+
+### Example 6: Combined File + Inline Workflow
+
+```bash
+# Create session once
+gssh connect prod-server
+
+# Use file for complex scripts
+gssh run -s <id> deploy.sh production
+
+# Use inline for quick checks
+gssh run -s <id> -c "systemctl status myapp"
+gssh run -s <id> -c "curl -s http://localhost:8080/health | python3 -m json.tool"
+
+# Complex one-liner with pipes
+gssh run -s <id> -c "docker ps | grep myapp && echo '✓ Container running'"
 ```
