@@ -4,30 +4,19 @@ description: "Manage SSH sessions with gssh CLI for agents"
 allowed-tools: Read, Write, Glob, Grep, Bash
 version: 2.0.0
 ---
-**设计原则：完全非交互、纯脚本化。所有密码和参数通过命令行传递，不支持交互式操作。**
+完全非交互、纯脚本化。所有密码和参数通过命令行传递，不支持交互式操作。
 
-## 安装
+## 安装更新
+方式 1: npm
+`npm install -g @zzzwy/gssh`
 
-**方式 1: npm（推荐）**
-```bash
-npm install -g @zzzwy/gssh
-```
+方式 2: 直接安装脚本（不需要 npm）
+`curl -sSL https://github.com/forechoandlook/public_tools/releases/download/gssh-latest/install.sh | bash`
 
-**方式 2: 直接安装脚本（不需要 npm）**
-```bash
-curl -sSL https://github.com/forechoandlook/public_tools/releases/download/gssh-latest/install.sh | bash
-```
-
-## 更新
-
-```bash
-# gssh update 会自动从 GitHub 检查新版本
-# 如果有更新，会下载并替换本地的二进制文件
-gssh update
-```
+gssh update 会自动从 GitHub 检查新版本
 
 **版本信息说明**
-- 版本格式：`tag+commit_short_hash`，例如 `2.0.1+ceb4061`
+- 版本格式：`tag+commit_short_hash`
 - `gssh --version` 显示完整版本号
 - `gssh update` 会比对本地和远程版本，相同则提示已是最新，不同则自动更新
 
@@ -279,7 +268,7 @@ gssh run build.sh   # build.sh 中包含多行命令
 gssh workflow run build-deploy
 ```
 
-## 可靠性说明
+## 可靠性
 
 - **超时机制**：`-t` 超时触发后，远端进程会被 SIGKILL 终止，当前连接立即可用于下一条命令，不需要重启 daemon
 - **自动重连**：连接断开后每 5 秒自动检测并重连，死连接（含网络分区场景）5 秒内可感知
