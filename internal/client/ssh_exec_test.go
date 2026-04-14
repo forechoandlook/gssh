@@ -124,6 +124,7 @@ func startDummySSHServer(t *testing.T) (string, int, func()) {
 }
 
 func TestExec(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -146,6 +147,7 @@ func TestExec(t *testing.T) {
 }
 
 func TestLocalForward(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -162,6 +164,7 @@ func TestLocalForward(t *testing.T) {
 }
 
 func TestNewSFTPClientFail(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -228,6 +231,7 @@ func TestProgressWriter(t *testing.T) {
 }
 
 func TestExecEnvTerm(t *testing.T) {
+	overrideHomeDir(t)
     host, port, cleanup := startDummySSHServer(t)
     defer cleanup()
 
