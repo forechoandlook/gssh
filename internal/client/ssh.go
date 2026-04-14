@@ -151,7 +151,31 @@ func NewAuthMethodFromKeyboardInteractive(password string) ssh.AuthMethod {
 	return ssh.KeyboardInteractive(handler.Challenge)
 }
 
-// Connect establishes an SSH connection
+// DefaultSSHKeyPaths lists the standard SSH private key locations checked for default key auth.
+var DefaultSSHKeyPaths = []string{
+	"~/.ssh/id_ed25519",
+	"~/.ssh/id_rsa",
+	"~/.ssh/id_ecdsa",
+	"~/.ssh/id_ecdsa_sk",
+	"~/.ssh/id_ed25519_sk",
+	"~/.ssh/id_dsa",
+}
+
+// FindDefaultSSHKey returns the path of the first existing default SSH key.
+// Returns empty string if no default key is found.
+func FindDefaultSSHKey() string {
+	for _, path := range DefaultSSHKeyPaths {
+		expanded := expandPath(path)
+		if _, err := os.Stat(expanded); err == nil {
+			return expanded
+		}
+	}
+	return ""
+}
+
+// Connect establishes an SSH connection.
+// When neither password nor keyPath is provided, it automatically searches
+// standard SSH key locations (~/.ssh/id_ed25519, id_rsa, etc.) for key auth.
 func Connect(user, host string, port int, password, keyPath string) (*SSHClient, error) {
 	var authMethods []ssh.AuthMethod
 
@@ -169,9 +193,17 @@ func Connect(user, host string, port int, password, keyPath string) (*SSHClient,
 		authMethods = append(authMethods, NewAuthMethodFromKeyboardInteractive(password))
 	}
 
-	// If no auth methods, return error
+	// If no auth method provided, fall back to default SSH keys
 	if len(authMethods) == 0 {
-		return nil, fmt.Errorf("no authentication method provided")
+		defaultKey := FindDefaultSSHKey()
+		if defaultKey == "" {
+			return nil, fmt.Errorf("no authentication method provided (no password, no key, and no default SSH key found at %v)", DefaultSSHKeyPaths)
+		}
+		methods, err := NewAuthMethodsFromKeyPath(defaultKey)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load default SSH key %s: %w", defaultKey, err)
+		}
+		authMethods = append(authMethods, methods...)
 	}
 
 	return NewSSHClient(user, host, port, authMethods...)
@@ -261,9 +293,19 @@ func ConnectViaJump(
 		authMethods = append(authMethods, NewAuthMethodFromKeyboardInteractive(targetPassword))
 	}
 	if len(authMethods) == 0 {
-		conn.Close()
-		jumpSSH.Close()
-		return nil, fmt.Errorf("no authentication method provided for target host")
+		defaultKey := FindDefaultSSHKey()
+		if defaultKey == "" {
+			conn.Close()
+			jumpSSH.Close()
+			return nil, fmt.Errorf("no authentication method provided for target host (no password, no key, and no default SSH key found at %v)", DefaultSSHKeyPaths)
+		}
+		methods, err := NewAuthMethodsFromKeyPath(defaultKey)
+		if err != nil {
+			conn.Close()
+			jumpSSH.Close()
+			return nil, fmt.Errorf("failed to load default SSH key %s for target host: %w", defaultKey, err)
+		}
+		authMethods = append(authMethods, methods...)
 	}
 
 	hostKeyCallback, err := getHostKeyCallback()
