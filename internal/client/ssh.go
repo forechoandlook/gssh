@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/user"
 	"path/filepath"
 	"time"
 
@@ -693,11 +692,11 @@ func checkPathTraversal(relPath string) error {
 // expandPath expands ~ to home directory
 func expandPath(path string) string {
 	if len(path) > 0 && path[0] == '~' {
-		usr, err := user.Current()
+		homeDir, err := os.UserHomeDir()
 		if err != nil {
 			return path
 		}
-		return filepath.Join(usr.HomeDir, path[1:])
+		return filepath.Join(homeDir, path[1:])
 	}
 	return path
 }
