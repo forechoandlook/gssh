@@ -3,6 +3,8 @@ package client
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"testing"
@@ -68,6 +70,44 @@ func startDummySSHServer(t *testing.T) (string, int, func()) {
 				go ssh.DiscardRequests(reqs)
 
 				for newChannel := range chans {
+					if newChannel.ChannelType() == "direct-tcpip" {
+						// Parse the destination
+						type channelOpenDirectMsg struct {
+							Raddr string
+							Rport uint32
+							Laddr string
+							Lport uint32
+						}
+						var msg channelOpenDirectMsg
+						if err := ssh.Unmarshal(newChannel.ExtraData(), &msg); err != nil {
+							newChannel.Reject(ssh.ConnectionFailed, "invalid payload")
+							continue
+						}
+
+						dest := fmt.Sprintf("%s:%d", msg.Raddr, msg.Rport)
+						conn, err := net.Dial("tcp", dest)
+						if err != nil {
+							newChannel.Reject(ssh.ConnectionFailed, "failed to connect")
+							continue
+						}
+
+						channel, reqs, err := newChannel.Accept()
+						if err != nil {
+							conn.Close()
+							continue
+						}
+
+						go ssh.DiscardRequests(reqs)
+
+						go func() {
+							defer channel.Close()
+							defer conn.Close()
+							go io.Copy(channel, conn)
+							io.Copy(conn, channel)
+						}()
+						continue
+					}
+
 					if newChannel.ChannelType() != "session" {
 						newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
 						continue
