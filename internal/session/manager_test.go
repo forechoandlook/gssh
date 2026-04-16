@@ -131,6 +131,7 @@ func startDummySSHServer(t *testing.T) (string, int, func()) {
 }
 
 func TestNewManager(t *testing.T) {
+	overrideHomeDir(t)
 	manager := NewManager()
 	if manager == nil {
 		t.Error("NewManager returned nil")
@@ -210,6 +211,7 @@ func TestNeedsShell(t *testing.T) {
 }
 
 func TestManagerConnect(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -236,6 +238,7 @@ func TestManagerConnect(t *testing.T) {
 }
 
 func TestManagerDisconnect(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -261,6 +264,7 @@ func TestManagerDisconnect(t *testing.T) {
 }
 
 func TestManagerReconnect(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -284,6 +288,7 @@ func TestManagerReconnect(t *testing.T) {
 }
 
 func TestManagerConcurrentStress(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -324,6 +329,7 @@ func TestManagerConcurrentStress(t *testing.T) {
 }
 
 func TestManagerConcurrentConnect(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -434,6 +440,7 @@ func startCapturingSSHServer(t *testing.T) (string, int, <-chan string, func()) 
 // shell wrapping is wrapped exactly once before being passed to sudo, not twice.
 // The old execSudo re-ran needsShell() on an already-wrapped command and wrapped again.
 func TestManagerExecSudoCommandNotDoubleWrapped(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, commands, cleanup := startCapturingSSHServer(t)
 	defer cleanup()
 
@@ -464,6 +471,7 @@ func TestManagerExecSudoCommandNotDoubleWrapped(t *testing.T) {
 }
 
 func TestManagerExecTimeout(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -584,6 +592,7 @@ func TestManagerSCP_MissingLocalFile(t *testing.T) {
 
 // TestManagerConcurrentConnectReconnectDisconnect stresses lock acquisition during overlapping connection lifecycles.
 func TestManagerConcurrentConnectReconnectDisconnect(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -631,6 +640,7 @@ func TestManagerConcurrentConnectReconnectDisconnect(t *testing.T) {
 // TestManagerReconnect_DataRace tests that calling Reconnect and GetDefaultID concurrently
 // does not trigger a data race when accessing m.defaultID.
 func TestManagerReconnect_DataRace(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -660,6 +670,7 @@ func TestManagerReconnect_DataRace(t *testing.T) {
 // a session is disconnected while reconnecting, it does not incorrectly revert
 // its status back to "connected".
 func TestManager_monitorReconnect_DisconnectDuringReconnect(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -723,6 +734,7 @@ func TestManager_monitorReconnect_DisconnectDuringReconnect(t *testing.T) {
 }
 
 func TestManager_LastCmd(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, commands, cleanup := startCapturingSSHServer(t)
 	defer cleanup()
 
@@ -797,6 +809,7 @@ func TestManager_CloseForward_Cleanup(t *testing.T) {
 
 // Add simple test cases for AddForward with a connected session
 func TestManagerAddForward(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -822,6 +835,7 @@ func TestManagerAddForward(t *testing.T) {
 
 // Add simple test cases for SFTP methods failing on a mock server
 func TestManagerSFTPMethodsWithConnectedSession(t *testing.T) {
+	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 

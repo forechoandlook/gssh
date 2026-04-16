@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"log"
 	"net"
 	"net/http"
@@ -213,6 +214,9 @@ func serveHandler(handler *Handler, listener net.Listener) error {
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Printf("Accept error: %v", err)
+			if strings.Contains(err.Error(), "use of closed network connection") {
+				return err
+			}
 			continue
 		}
 		go handleConnection(conn, handler)
@@ -226,6 +230,9 @@ func serve(manager *session.Manager, listener net.Listener) error {
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Printf("Accept error: %v", err)
+			if strings.Contains(err.Error(), "use of closed network connection") {
+				return err
+			}
 			continue
 		}
 		go handleConnection(conn, handler)
