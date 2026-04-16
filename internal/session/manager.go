@@ -39,6 +39,7 @@ type ManagedSession struct {
 	JumpHost     *protocol.JumpHostConfig
 	SSHClient    *client.SSHClient
 	LastCmd      string
+	Alias        string
 	lastActivity time.Time
 	Forwards     map[string]*portforward.Forwarder
 	mu           sync.RWMutex
@@ -118,11 +119,11 @@ func connectSession(ms *ManagedSession) (*client.SSHClient, error) {
 
 // Connect creates a new SSH session
 func (m *Manager) Connect(user, host string, port int, password, keyPath string) (*protocol.Session, error) {
-	return m.ConnectWithJump(user, host, port, password, keyPath, nil)
+	return m.ConnectWithJump(user, host, port, password, keyPath, nil, "")
 }
 
 // ConnectWithJump creates a new SSH session, optionally routing through a jump host.
-func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath string, jumpHost *protocol.JumpHostConfig) (*protocol.Session, error) {
+func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath string, jumpHost *protocol.JumpHostConfig, alias string) (*protocol.Session, error) {
 	m.mu.Lock()
 
 	// Check if session already exists
@@ -185,6 +186,7 @@ func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath
 		Password: password,
 		KeyPath:  keyPath,
 		JumpHost: jumpHost,
+		Alias:    alias,
 		Forwards: make(map[string]*portforward.Forwarder),
 	}
 
@@ -965,5 +967,6 @@ func toProtocolSession(ms *ManagedSession) *protocol.Session {
 		Status:  ms.Status,
 		KeyPath: ms.KeyPath,
 		LastCmd: ms.LastCmd,
+		Alias:   ms.Alias,
 	}
 }

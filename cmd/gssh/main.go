@@ -316,10 +316,12 @@ func handleConnect(args []string, socketPath string) error {
 
 	// Try to load SSH config if user/port/keypath not explicitly provided
 	// Check if host looks like a config alias (no dots, not an IP)
+	var alias string
 	if !isIPAddress(*host) && *user == "" && *port == 22 && *keyPath == "" {
 		sshCfg, err := client.ParseSSHConfig(*host)
 		if err == nil {
 			// Successfully loaded from SSH config
+			alias = *host // preserve the alias before overwriting host
 			*user = sshCfg.User
 			*host = sshCfg.Hostname
 			*port = sshCfg.Port
@@ -364,6 +366,7 @@ func handleConnect(args []string, socketPath string) error {
 		Password: *password,
 		KeyPath:  *keyPath,
 		JumpHost: jumpHost,
+		Alias:    alias,
 	}
 
 	result, err := sendRequest(socketPath, "connect", params)
@@ -376,7 +379,9 @@ func handleConnect(args []string, socketPath string) error {
 		return fmt.Errorf("failed to parse result: %w", err)
 	}
 
-	if jumpHost != nil {
+	if session.Alias != "" {
+		fmt.Printf("Connected: %s@%s (%s) (ID: %s)\n", session.User, session.Alias, session.Host, session.ID)
+	} else if jumpHost != nil {
 		fmt.Printf("Connected: %s@%s via %s@%s (ID: %s)\n", session.User, session.Host, jumpHost.User, jumpHost.Host, session.ID)
 	} else {
 		fmt.Printf("Connected: %s@%s (ID: %s)\n", session.User, session.Host, session.ID)
@@ -518,9 +523,13 @@ func handleList(socketPath string) error {
 		return nil
 	}
 
-	fmt.Println("ID                                      HOST              USER    STATUS")
+	fmt.Println("ID                                      HOST/ALIAS        USER    STATUS")
 	for _, s := range sessions {
-		fmt.Printf("%-38s %-17s %-7s %s\n", s.ID, s.Host, s.User, s.Status)
+		hostOrAlias := s.Host
+		if s.Alias != "" {
+			hostOrAlias = s.Alias + " (" + s.Host + ")"
+		}
+		fmt.Printf("%-38s %-17s %-7s %s\n", s.ID, hostOrAlias, s.User, s.Status)
 	}
 
 	return nil

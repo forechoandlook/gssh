@@ -61,7 +61,7 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return h.errorResponse(req.ID, -32602, "Invalid params")
 		}
-		result, err = h.manager.ConnectWithJump(params.User, params.Host, params.Port, params.Password, params.KeyPath, params.JumpHost)
+		result, err = h.manager.ConnectWithJump(params.User, params.Host, params.Port, params.Password, params.KeyPath, params.JumpHost, params.Alias)
 
 	case "disconnect":
 		var params protocol.DisconnectParams

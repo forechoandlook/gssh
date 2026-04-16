@@ -12,6 +12,7 @@ type Session struct {
 	LastCmd  string `json:"last_cmd,omitempty"`
 	Password string `json:"-"`
 	KeyPath  string `json:"key_path,omitempty"`
+	Alias    string `json:"alias,omitempty"`
 }
 
 // Forward represents a port forward
@@ -69,6 +70,7 @@ type ConnectParams struct {
 	Password string          `json:"password,omitempty"`
 	KeyPath  string          `json:"key_path,omitempty"`
 	JumpHost *JumpHostConfig `json:"jump_host,omitempty"`
+	Alias    string          `json:"alias,omitempty"`
 }
 
 type DisconnectParams struct {
