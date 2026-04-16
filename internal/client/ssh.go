@@ -11,6 +11,7 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
@@ -193,7 +194,19 @@ func Connect(user, host string, port int, password, keyPath string) (*SSHClient,
 		authMethods = append(authMethods, NewAuthMethodFromKeyboardInteractive(password))
 	}
 
-	// If no auth method provided, fall back to default SSH keys
+	// If no auth method provided, try SSH agent first, then fall back to default SSH keys
+	if len(authMethods) == 0 {
+		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
+			if agentClient, err := net.Dial("unix", sock); err == nil {
+				ag := agent.NewClient(agentClient)
+				signers, err := ag.Signers()
+				if err == nil && len(signers) > 0 {
+					authMethods = append(authMethods, ssh.PublicKeys(signers...))
+				}
+			}
+		}
+	}
+
 	if len(authMethods) == 0 {
 		defaultKey := FindDefaultSSHKey()
 		if defaultKey == "" {
