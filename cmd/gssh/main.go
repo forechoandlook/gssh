@@ -681,9 +681,9 @@ func handleForwards(socketPath string) error {
 		return nil
 	}
 
-	fmt.Println("ID    LOCAL    REMOTE    TYPE")
+	fmt.Println("ID,LOCAL,REMOTE,TYPE")
 	for _, f := range forwards {
-		fmt.Printf("%-5s %-7d %-8d %s\n", f.ID[:8], f.Local, f.Remote, f.Type)
+		fmt.Printf("%s,%d,%d,%s\n", f.ID, f.Local, f.Remote, f.Type)
 	}
 
 	return nil
