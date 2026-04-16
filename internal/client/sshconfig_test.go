@@ -89,16 +89,26 @@ func TestParsePort(t *testing.T) {
 }
 
 func TestMatchesHostPattern(t *testing.T) {
-	if !matchesHostPattern("server1", "server1") {
-		t.Errorf("expected match")
+	tests := []struct {
+		pattern  string
+		host     string
+		expected bool
+	}{
+		{"example.com", "example.com", true},
+		{"EXAMPLE.COM", "example.com", true},
+		{"*.example.com", "dev.example.com", true},
+		{"*.example.com", "example.com", false},
+		{"prod*", "production", true},
+		{"prod*", "staging", false},
+		{"server1", "server1", true},
+		{"server*", "server1", true},
+		{"192.168.*", "192.168.1.1", true},
+		{"server2", "server1", false},
 	}
-	if !matchesHostPattern("server*", "server1") {
-		t.Errorf("expected match")
-	}
-	if !matchesHostPattern("192.168.*", "192.168.1.1") {
-		t.Errorf("expected match")
-	}
-	if matchesHostPattern("server2", "server1") {
-		t.Errorf("expected no match")
+	for _, tc := range tests {
+		result := matchesHostPattern(tc.pattern, tc.host)
+		if result != tc.expected {
+			t.Errorf("matchesHostPattern(%q, %q) = %v, expected %v", tc.pattern, tc.host, result, tc.expected)
+		}
 	}
 }
