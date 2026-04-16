@@ -149,6 +149,28 @@ func isIPAddress(host string) bool {
 	return strings.Contains(host, ":")
 }
 
+// resolveSSHConfig looks up host in ~/.ssh/config and fills in user/hostname/port/keypath.
+// Returns the original alias if the host was resolved from config, otherwise empty string.
+func resolveSSHConfig(host, user *string, port *int, keyPath *string) string {
+	if isIPAddress(*host) || *user != "" || *port != 22 || *keyPath != "" {
+		return ""
+	}
+
+	sshCfg, err := client.ParseSSHConfig(*host)
+	if err != nil {
+		return ""
+	}
+
+	alias := *host
+	*user = sshCfg.User
+	*host = sshCfg.Hostname
+	*port = sshCfg.Port
+	if sshCfg.IdentityFile != "" {
+		*keyPath = sshCfg.IdentityFile
+	}
+	return alias
+}
+
 // readPassword reads password from terminal without echo
 func readPassword() (string, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
@@ -314,23 +336,7 @@ func handleConnect(args []string, socketPath string) error {
 		return fmt.Errorf("host is required")
 	}
 
-	// Try to load SSH config if user/port/keypath not explicitly provided
-	// Check if host looks like a config alias (no dots, not an IP)
-	var alias string
-	if !isIPAddress(*host) && *user == "" && *port == 22 && *keyPath == "" {
-		sshCfg, err := client.ParseSSHConfig(*host)
-		if err == nil {
-			// Successfully loaded from SSH config
-			alias = *host // preserve the alias before overwriting host
-			*user = sshCfg.User
-			*host = sshCfg.Hostname
-			*port = sshCfg.Port
-			if sshCfg.IdentityFile != "" && *keyPath == "" {
-				*keyPath = sshCfg.IdentityFile
-			}
-		}
-		// If parsing fails, continue with manual args (might be hostname or IP)
-	}
+	alias := resolveSSHConfig(host, user, port, keyPath)
 
 	if *user == "" {
 		return fmt.Errorf("user is required (specify with -u or in SSH config)")

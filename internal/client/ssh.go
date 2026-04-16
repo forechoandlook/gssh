@@ -35,35 +35,9 @@ func (k *KeyboardInteractiveHandler) Challenge(name, instruction string, questio
 	return answers, nil
 }
 
-// getHostKeyCallback returns a host key callback that verifies the host key against the user's known_hosts file.
-// If the host is unknown, it implements Trust-On-First-Use (TOFU) by adding the new key to the known_hosts file.
-func getHostKeyCallback() (ssh.HostKeyCallback, error) {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("could not get user home dir: %w", err)
-	}
-
-	knownHostsPath := filepath.Join(homeDir, ".ssh", "known_hosts")
-
-	// Ensure the .ssh directory exists
-	if err := os.MkdirAll(filepath.Dir(knownHostsPath), 0700); err != nil {
-		return nil, fmt.Errorf("failed to create .ssh directory: %w", err)
-	}
-
-	// Create the known_hosts file if it doesn't exist
-	if _, err := os.Stat(knownHostsPath); os.IsNotExist(err) {
-		f, err := os.OpenFile(knownHostsPath, os.O_CREATE|os.O_RDWR, 0600)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create known_hosts file: %w", err)
-		}
-		f.Close()
-	}
-
-	cb, err := knownhosts.New(knownHostsPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create knownhosts callback: %w", err)
-	}
-
+// knownHostsCallback is a host key callback that implements Trust-On-First-Use (TOFU).
+// It verifies keys against known_hosts and automatically adds unknown keys.
+func knownHostsCallback(knownHostsPath string, cb ssh.HostKeyCallback) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		err := cb(hostname, remote, key)
 		if err == nil {
@@ -75,9 +49,8 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 			return err
 		}
 
-		// If len(keyErr.Want) is 0, it means the key is completely unknown (not a mismatch).
-		// We implement Trust-On-First-Use (TOFU) by adding the new key to known_hosts.
 		if len(keyErr.Want) == 0 {
+			// Unknown key — add it (TOFU)
 			f, fErr := os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY, 0600)
 			if fErr != nil {
 				return fmt.Errorf("failed to open known_hosts for appending: %w", fErr)
@@ -96,9 +69,38 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 			return nil
 		}
 
-		// It's a key mismatch (security risk: MITM or host key changed). Reject the connection.
+		// Key mismatch — security risk, reject
 		return err
-	}, nil
+	}
+}
+
+// getHostKeyCallback returns a TOFU-aware host key callback backed by ~/.ssh/known_hosts.
+func getHostKeyCallback() (ssh.HostKeyCallback, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("could not get user home dir: %w", err)
+	}
+
+	knownHostsPath := filepath.Join(homeDir, ".ssh", "known_hosts")
+
+	if err := os.MkdirAll(filepath.Dir(knownHostsPath), 0700); err != nil {
+		return nil, fmt.Errorf("failed to create .ssh directory: %w", err)
+	}
+
+	if _, err := os.Stat(knownHostsPath); os.IsNotExist(err) {
+		f, err := os.OpenFile(knownHostsPath, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create known_hosts file: %w", err)
+		}
+		f.Close()
+	}
+
+	cb, err := knownhosts.New(knownHostsPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create knownhosts callback: %w", err)
+	}
+
+	return knownHostsCallback(knownHostsPath, cb), nil
 }
 
 // NewSSHClient creates a new SSH client
