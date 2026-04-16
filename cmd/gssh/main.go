@@ -1073,7 +1073,7 @@ func handleUpdate() error {
 	}
 
 	// Replace gssh binary
-	newGsshPath := filepath.Join(tmpDir, "gssh")
+	newGsshPath := filepath.Join(tmpDir, fmt.Sprintf("gssh-%s", platform))
 	if runtime.GOOS == "windows" {
 		newGsshPath = newGsshPath + ".exe"
 	}
@@ -1093,7 +1093,7 @@ func handleUpdate() error {
 	}
 
 	// Also update gssh-daemon if present
-	newDaemonPath := filepath.Join(tmpDir, "gssh-daemon")
+	newDaemonPath := filepath.Join(tmpDir, fmt.Sprintf("gssh-daemon-%s", platform))
 	if runtime.GOOS == "windows" {
 		newDaemonPath = newDaemonPath + ".exe"
 	}
