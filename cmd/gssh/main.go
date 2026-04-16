@@ -523,13 +523,13 @@ func handleList(socketPath string) error {
 		return nil
 	}
 
-	fmt.Println("ID                                      HOST/ALIAS        USER    STATUS")
+	fmt.Println("ID,HOST/ALIAS,USER,STATUS")
 	for _, s := range sessions {
 		hostOrAlias := s.Host
 		if s.Alias != "" {
 			hostOrAlias = s.Alias + " (" + s.Host + ")"
 		}
-		fmt.Printf("%-38s %-17s %-7s %s\n", s.ID, hostOrAlias, s.User, s.Status)
+		fmt.Printf("%s,%s,%s,%s\n", s.ID, hostOrAlias, s.User, s.Status)
 	}
 
 	return nil
@@ -558,11 +558,9 @@ func handleUse(args []string, socketPath string) error {
 			return nil
 		}
 
-		fmt.Println("Saved Session Aliases:")
-		fmt.Printf("%-15s %-40s %-15s %-10s\n", "Alias", "Session ID", "Host", "User")
-		fmt.Println(strings.Repeat("-", 80))
+		fmt.Println("Alias,Session ID,Host,User")
 		for _, sa := range aliases {
-			fmt.Printf("%-15s %-40s %-15s %-10s\n", sa.Alias, sa.SessionID, sa.Host, sa.User)
+			fmt.Printf("%s,%s,%s,%s\n", sa.Alias, sa.SessionID, sa.Host, sa.User)
 		}
 		return nil
 	}
