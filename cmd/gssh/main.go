@@ -478,6 +478,11 @@ func handleExec(args []string, socketPath string) error {
 
 	// Check if sudo is needed
 	needsSudo := *useSudo || strings.Contains(command, "sudo")
+	if needsSudo && *sudoPassword == "" {
+		if p := os.Getenv("GSSH_SUDO_PASSWORD"); p != "" {
+			*sudoPassword = p
+		}
+	}
 	if needsSudo && *askSudoPassword && *sudoPassword == "" {
 		p, err := readPassword()
 		if err != nil {
@@ -486,6 +491,11 @@ func handleExec(args []string, socketPath string) error {
 		*sudoPassword = p
 	}
 
+	if *useSu && *suPassword == "" {
+		if p := os.Getenv("GSSH_SU_PASSWORD"); p != "" {
+			*suPassword = p
+		}
+	}
 	if *useSu && *askSuPassword && *suPassword == "" {
 		p, err := readPassword()
 		if err != nil {
