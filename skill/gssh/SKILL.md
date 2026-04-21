@@ -45,7 +45,7 @@ GSSH_SU_PASSWORD=mypassword     # su 密码，--su 时自动读取
 ## 执行命令
 
 ```bash
-gssh exec "ls -la"
+gssh exec "ls -la" # 多行可能出现解析问题，建议用单行或脚本文件
 gssh exec -s prod "pwd"           # 指定会话别名
 gssh exec -t 10 "sleep 5"        # 超时（秒）
 gssh exec "nohup app > /dev/null 2>&1 &"  # 后台运行

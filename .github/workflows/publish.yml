@@ -55,12 +55,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          registry-url: 'https://registry.npmjs.org'
-
       - name: Get version and commit
         id: version
         run: |
@@ -79,9 +73,7 @@ jobs:
           go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }} -X main.commit=${{ steps.version.outputs.COMMIT_SHORT }}" -o "bin/gssh${{ matrix.ext }}" ./cmd/gssh
           go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }} -X main.commit=${{ steps.version.outputs.COMMIT_SHORT }}" -o "bin/gssh-daemon${{ matrix.ext }}" ./cmd/daemon
 
-      - name: Create and publish platform package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Create platform package
         run: |
           PKG_NAME="@zzzwy/gssh-${{ matrix.platform }}-${{ matrix.arch }}"
           PKG_DIR="dist/${PKG_NAME//\//-}"
@@ -90,17 +82,31 @@ jobs:
           cp "bin/gssh-daemon${{ matrix.ext }}" "$PKG_DIR/gssh-daemon${{ matrix.ext }}"
 
           cat > "$PKG_DIR/package.json" << PKGJSON
-{
-  "name": "${PKG_NAME}",
-  "version": "${{ steps.version.outputs.VERSION }}",
-  "description": "gssh binary for ${{ matrix.platform }}/${{ matrix.arch }}",
-  "os": ["${{ matrix.platform }}"],
-  "cpu": ["${{ matrix.arch }}"],
-  "engines": { "node": ">=14.0.0" },
-  "license": "MIT"
-}
-PKGJSON
+          {
+            "name": "${PKG_NAME}",
+            "version": "${{ steps.version.outputs.VERSION }}",
+            "description": "gssh binary for ${{ matrix.platform }}/${{ matrix.arch }}",
+            "os": ["${{ matrix.platform }}"],
+            "cpu": ["${{ matrix.arch }}"],
+            "engines": { "node": ">=14.0.0" },
+            "license": "MIT"
+          }
+          PKGJSON
 
+      - name: Pack platform package
+        run: |
+          PKG_DIR="dist/@zzzwy-gssh-${{ matrix.platform }}-${{ matrix.arch }}"
+          cd "$PKG_DIR" && npm pack
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Publish platform package
+        run: |
+          PKG_DIR="dist/@zzzwy-gssh-${{ matrix.platform }}-${{ matrix.arch }}"
+          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > "$PKG_DIR/.npmrc"
           cd "$PKG_DIR" && npm publish --access public
 
   # 发布主 @zzzwy/gssh 包 (跨平台重定向)
@@ -114,12 +120,6 @@ PKGJSON
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          registry-url: 'https://registry.npmjs.org'
-
       - name: Get version and commit
         id: version
         run: |
@@ -128,6 +128,11 @@ PKGJSON
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
           echo "COMMIT_SHORT=$COMMIT_SHORT" >> $GITHUB_OUTPUT
           echo "Publishing version: $VERSION ($COMMIT_SHORT)"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Create main package
         run: |
@@ -263,10 +268,13 @@ PKGJSON
 
           cp README.md dist/zzzwy-gssh/ 2>/dev/null || true
 
-      - name: Publish main package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Pack main package
         run: |
+          cd dist/zzzwy-gssh && npm pack
+
+      - name: Publish main package
+        run: |
+          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > dist/zzzwy-gssh/.npmrc
           cd dist/zzzwy-gssh && npm publish --access public
 
   publish-github:
