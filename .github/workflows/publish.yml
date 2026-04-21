@@ -131,17 +131,13 @@ jobs:
           cp "$SRC"   "$PKG_DIR/gssh${{ matrix.ext }}"
           cp "$SRC_D" "$PKG_DIR/gssh-daemon${{ matrix.ext }}"
 
-          cat > "$PKG_DIR/package.json" <<PKGJSON
-{
-  "name": "${PKG_NAME}",
-  "version": "${VERSION}",
-  "description": "gssh binary for ${{ matrix.platform }}/${{ matrix.arch }}",
-  "os": ["${{ matrix.platform }}"],
-  "cpu": ["${{ matrix.arch }}"],
-  "engines": { "node": ">=14.0.0" },
-  "license": "MIT"
-}
-PKGJSON
+          jq -n \
+            --arg name "$PKG_NAME" \
+            --arg ver  "$VERSION" \
+            --arg plat "${{ matrix.platform }}" \
+            --arg arch "${{ matrix.arch }}" \
+            '{"name":$name,"version":$ver,"description":"gssh binary for \($plat)/\($arch)","os":[$plat],"cpu":[$arch],"engines":{"node":">=14.0.0"},"license":"MIT"}' \
+            > "$PKG_DIR/package.json"
 
           cd "$PKG_DIR" && npm publish --access public
 
