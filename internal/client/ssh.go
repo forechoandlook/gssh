@@ -5,7 +5,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -376,6 +378,10 @@ func (s *SFTPClient) Upload(localPath, remotePath string) (int64, error) {
 	}
 
 	if !localInfo.IsDir() {
+		// If remote path ends with '/', treat it as a directory and append the filename
+		if strings.HasSuffix(remotePath, "/") {
+			remotePath = remotePath + filepath.Base(localPath)
+		}
 		return s.uploadFile(localPath, remotePath)
 	}
 
@@ -687,6 +693,87 @@ func checkPathTraversal(relPath string) error {
 		return fmt.Errorf("path traversal detected: %s escapes destination", relPath)
 	}
 	return nil
+}
+
+// ParseIgnoreFile reads an ignore file and returns patterns (gitignore-style).
+func ParseIgnoreFile(fpath string) ([]string, error) {
+	data, err := os.ReadFile(fpath)
+	if err != nil {
+		return nil, err
+	}
+	var patterns []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		patterns = append(patterns, line)
+	}
+	return patterns, nil
+}
+
+// matchesIgnore reports whether relPath (forward-slash, relative to sync root) matches any ignore pattern.
+func matchesIgnore(relPath string, isDir bool, patterns []string) bool {
+	base := path.Base(relPath)
+	for _, pat := range patterns {
+		dirOnly := strings.HasSuffix(pat, "/")
+		if dirOnly && !isDir {
+			continue
+		}
+		p := strings.TrimSuffix(strings.TrimPrefix(pat, "/"), "/")
+		if strings.Contains(p, "/") {
+			if matched, _ := path.Match(p, relPath); matched {
+				return true
+			}
+		} else {
+			if matched, _ := path.Match(p, base); matched {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SyncWithIgnore syncs localPath directory to remotePath, skipping paths that match ignorePatterns.
+func (s *SFTPClient) SyncWithIgnore(localPath, remotePath string, ignorePatterns []string) (int64, error) {
+	var totalWritten int64
+	err := filepath.Walk(localPath, func(fpath string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		relPath, err := filepath.Rel(localPath, fpath)
+		if err != nil {
+			return err
+		}
+		if relPath == "." {
+			s.Client.MkdirAll(remotePath)
+			return nil
+		}
+		relSlash := filepath.ToSlash(relPath)
+		if len(ignorePatterns) > 0 && matchesIgnore(relSlash, info.IsDir(), ignorePatterns) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		targetPath := filepath.ToSlash(filepath.Join(remotePath, relPath))
+		if info.IsDir() {
+			s.Client.MkdirAll(targetPath)
+			return nil
+		}
+		remoteInfo, statErr := s.Client.Stat(targetPath)
+		if statErr == nil && remoteInfo.Size() == info.Size() && remoteInfo.ModTime().Unix() == info.ModTime().Unix() {
+			return nil
+		}
+		written, err := s.uploadFile(fpath, targetPath)
+		if err != nil {
+			return err
+		}
+		totalWritten += written
+		s.Client.Chtimes(targetPath, info.ModTime(), info.ModTime())
+		return nil
+	})
+	return totalWritten, err
 }
 
 // expandPath expands ~ to home directory

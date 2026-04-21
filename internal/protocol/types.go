@@ -126,10 +126,10 @@ type SCPResult struct {
 	Duration int64  `json:"duration_ms"`
 }
 
-// SFTPParams represents SFTP command parameters
-type SFTPParams struct {
-	SessionID string `json:"session_id,omitempty"`
-	Command   string `json:"command"`
-	Timeout   int    `json:"timeout,omitempty"` // 超时时间（秒），0 表示无超时 // "ls", "cd", "pwd", "mkdir", "rm", "rmdir"
-	Path      string `json:"path"`
+// SyncParams represents directory sync parameters
+type SyncParams struct {
+	SessionID      string   `json:"session_id,omitempty"`
+	Source         string   `json:"source"`
+	Dest           string   `json:"dest"`
+	IgnorePatterns []string `json:"ignore_patterns,omitempty"`
 }

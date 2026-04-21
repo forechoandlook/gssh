@@ -98,10 +98,10 @@ func main() {
 		err = handleForwards(socketPath)
 	case "forward-close":
 		err = handleForwardClose(subArgs, socketPath)
-	case "scp", "sync":
+	case "scp":
 		err = handleSCP(subArgs, socketPath)
-	case "sftp":
-		err = handleSFTP(subArgs, socketPath)
+	case "sync":
+		err = handleSync(subArgs, socketPath)
 	case "run":
 		err = handleRunScript(subArgs, socketPath)
 	case "workflow":
@@ -309,6 +309,42 @@ func parseJumpHost(jumpStr, jumpUser, jumpPassword, jumpKeyPath string) (*protoc
 	return jh, nil
 }
 
+// boolFlag is implemented by flag.Value types that represent boolean flags.
+type boolFlag interface {
+	IsBoolFlag() bool
+}
+
+// parseInterspersed parses args into fs even when positional args appear before flags.
+// Go's flag package stops at the first non-flag argument, so we reorder: flags first, positional last.
+func parseInterspersed(fs *flag.FlagSet, args []string) {
+	var flagArgs, posArgs []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			posArgs = append(posArgs, arg)
+			continue
+		}
+		name := strings.TrimLeft(arg, "-")
+		if strings.Contains(name, "=") {
+			flagArgs = append(flagArgs, arg)
+			continue
+		}
+		flagArgs = append(flagArgs, arg)
+		fi := fs.Lookup(name)
+		if fi == nil {
+			continue
+		}
+		if bf, ok := fi.Value.(boolFlag); ok && bf.IsBoolFlag() {
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flagArgs = append(flagArgs, args[i])
+		}
+	}
+	fs.Parse(append(flagArgs, posArgs...))
+}
+
 func handleConnect(args []string, socketPath string) error {
 	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -325,7 +361,7 @@ func handleConnect(args []string, socketPath string) error {
 	jumpPassword := fs.String("JP", "", "Jump host password")
 	jumpKeyPath := fs.String("Ji", "", "Jump host SSH key path")
 
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	// Support positional argument as host alias or target host
 	if fs.NArg() > 0 && *host == "" {
@@ -400,7 +436,7 @@ func handleDisconnect(args []string, socketPath string) error {
 	fs.SetOutput(os.Stderr)
 
 	sessionID := fs.String("s", "", "Session ID")
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	// Support positional argument
 	sessionIDStr := *sessionID
@@ -426,7 +462,7 @@ func handleReconnect(args []string, socketPath string) error {
 	fs.SetOutput(os.Stderr)
 
 	sessionID := fs.String("s", "", "Session ID")
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	// Support positional argument
 	sessionIDStr := *sessionID
@@ -469,7 +505,7 @@ func handleExec(args []string, socketPath string) error {
 	suLogin := fs.Bool("su-login", false, "Run su with login shell (su -)")
 	askSuPassword := fs.Bool("ask-su-pass", false, "Interactively ask for su password")
 
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	if fs.NArg() < 1 {
 		return fmt.Errorf("command required")
@@ -576,7 +612,7 @@ func handleUse(args []string, socketPath string) error {
 	listAliases := fs.Bool("list", false, "List all saved session aliases")
 	forgetAlias := fs.String("forget", "", "Remove a saved session alias")
 
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	sm, err := config.NewSessionManager()
 	if err != nil {
@@ -666,7 +702,7 @@ func handleForward(args []string, socketPath string) error {
 	remote := fs.Int("r", 0, "Remote port")
 	isRemote := fs.Bool("R", false, "Remote port forward")
 
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	if *local == 0 || *remote == 0 {
 		return fmt.Errorf("local and remote ports are required")
@@ -726,7 +762,7 @@ func handleForwardClose(args []string, socketPath string) error {
 	fs := flag.NewFlagSet("forward-close", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	if fs.NArg() < 1 {
 		return fmt.Errorf("forward ID required")
@@ -754,7 +790,7 @@ func handleSCP(args []string, socketPath string) error {
 	isUpload := fs.Bool("put", false, "Upload mode (local->remote)")
 	isDownload := fs.Bool("get", false, "Download mode (remote->local)")
 
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	if fs.NArg() < 2 {
 		return fmt.Errorf("source and destination paths required")
@@ -793,69 +829,60 @@ func handleSCP(args []string, socketPath string) error {
 	return nil
 }
 
-func handleSFTP(args []string, socketPath string) error {
-	fs := flag.NewFlagSet("sftp", flag.ContinueOnError)
+func handleSync(args []string, socketPath string) error {
+	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 
 	sessionID := fs.String("s", "", "Session ID")
-	command := fs.String("c", "", "SFTP command (ls, mkdir, rm)")
-	path := fs.String("p", ".", "Path")
+	ignoreFile := fs.String("ignore", "", "Ignore file path (gitignore syntax); defaults to .gsshignore in source dir")
 
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
-	if *command == "" {
-		return fmt.Errorf("SFTP command required (-c ls|mkdir|rm)")
+	if fs.NArg() < 2 {
+		return fmt.Errorf("usage: gssh sync <local_dir> <remote_dir> [--ignore .gsshignore]")
 	}
 
-	switch *command {
-	case "ls":
-		params := protocol.SFTPParams{
-			SessionID: *sessionID,
-			Command:   "ls",
-			Path:      *path,
+	localDir := fs.Arg(0)
+	remoteDir := fs.Arg(1)
+
+	var ignorePatterns []string
+	ignoreFilePath := *ignoreFile
+	if ignoreFilePath == "" {
+		defaultIgnore := filepath.Join(localDir, ".gsshignore")
+		if _, err := os.Stat(defaultIgnore); err == nil {
+			ignoreFilePath = defaultIgnore
 		}
-		result, err := sendRequest(socketPath, "sftp_list", params)
+	}
+	if ignoreFilePath != "" {
+		patterns, err := client.ParseIgnoreFile(ignoreFilePath)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to read ignore file: %w", err)
 		}
-
-		var files []string
-		if err := json.Unmarshal(result, &files); err != nil {
-			return fmt.Errorf("failed to parse result: %w", err)
-		}
-
-		for _, f := range files {
-			fmt.Println(f)
-		}
-
-	case "mkdir":
-		params := protocol.SFTPParams{
-			SessionID: *sessionID,
-			Command:   "mkdir",
-			Path:      *path,
-		}
-		_, err := sendRequest(socketPath, "sftp_mkdir", params)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("Directory created: %s\n", *path)
-
-	case "rm":
-		params := protocol.SFTPParams{
-			SessionID: *sessionID,
-			Command:   "rm",
-			Path:      *path,
-		}
-		_, err := sendRequest(socketPath, "sftp_remove", params)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("File removed: %s\n", *path)
-
-	default:
-		return fmt.Errorf("unknown SFTP command: %s", *command)
+		ignorePatterns = patterns
 	}
 
+	params := protocol.SyncParams{
+		SessionID:      *sessionID,
+		Source:         localDir,
+		Dest:           remoteDir,
+		IgnorePatterns: ignorePatterns,
+	}
+
+	result, err := sendRequest(socketPath, "sync", params)
+	if err != nil {
+		return err
+	}
+
+	var syncResult protocol.SCPResult
+	if err := json.Unmarshal(result, &syncResult); err != nil {
+		return fmt.Errorf("failed to parse result: %w", err)
+	}
+
+	if syncResult.Success {
+		fmt.Printf("Synced: %s\n", syncResult.Message)
+	} else {
+		return fmt.Errorf("sync failed: %s", syncResult.Message)
+	}
 	return nil
 }
 
@@ -869,7 +896,7 @@ func handleRunScript(args []string, socketPath string) error {
 	execCmd := fs.String("exec", "", "Command to execute after file upload (required)")
 	cleanup := fs.Bool("cleanup", false, "Delete uploaded file after execution")
 
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	// Require both files and --exec command
 	if fs.NArg() < 1 {
@@ -1297,7 +1324,7 @@ func handleWorkflowRun(args []string, socketPath string, wm *config.WorkflowMana
 
 	sessionID := fs.String("s", "", "Session ID or alias")
 
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	if fs.NArg() < 1 {
 		return fmt.Errorf("workflow name required")
@@ -1519,9 +1546,7 @@ Usage:
   gssh forward-close <forward_id>
   gssh scp [-s session_id] -put <local> <remote>
   gssh scp [-s session_id] -get <remote> <local>
-  gssh sync [-s session_id] -put <local> <remote>
-  gssh sync [-s session_id] -get <remote> <local>
-  gssh sftp [-s session_id] -c <ls|mkdir|rm> -p <path>
+  gssh sync [-s session_id] <local_dir> <remote_dir> [--ignore .gsshignore]
   gssh run [-s session_id] <local_file>... [-d remote_dir] --exec "command" [--cleanup]
   gssh workflow create <name>
   gssh workflow list
@@ -1569,8 +1594,6 @@ Options:
   -R                   Remote port forward (default: local)
   -put                 Upload (local -> remote)
   -get                 Download (remote -> local)
-  -c command           SFTP command (ls, mkdir, rm) OR inline command for run (-c is context-dependent)
-  -p path              Path for SFTP command
   -d remote_dir        Remote directory or path for uploaded file (default: /tmp)
   -t timeout           Timeout in seconds (for exec and run commands)
   --exec command       Execute command after file upload (e.g., 'tar xzf file.tar.gz && go test')
@@ -1589,7 +1612,8 @@ Examples:
   gssh exec --sudo --sudo-password 1234 "ls /root/"
   gssh forward -l 8080 -r 80
   gssh scp -put local.txt /home/user/remote.txt
-  gssh sync -put local_dir /home/user/remote_dir
+  gssh sync ./local_dir /home/user/remote_dir
+  gssh sync ./local_dir /home/user/remote_dir --ignore .gsshignore
   gssh run deploy.sh --exec "./deploy.sh"
   gssh run code.tar.gz -d /home/user/project --exec "tar xzf code.tar.gz && go test"
   gssh run code.tar.gz go.mod go.sum -d /home/user/project --exec "tar xzf code.tar.gz && go test"
@@ -1740,7 +1764,7 @@ func handleFeedback(args []string, socketPath string) error {
 
 	feedbackType := fs.String("type", "general", "Feedback type: bug|feature|general")
 	openIssue := fs.Bool("open", false, "Open GitHub issue in browser")
-	fs.Parse(args)
+	parseInterspersed(fs, args)
 
 	description := strings.Join(fs.Args(), " ")
 

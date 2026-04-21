@@ -14,7 +14,7 @@ func TestHandler_HandleAllMethods(t *testing.T) {
 	methods := []string{
 		"connect", "disconnect", "reconnect", "exec",
 		"use", "forward", "forwards", "forward_close",
-		"scp", "sftp_list", "sftp_mkdir", "sftp_remove",
+		"scp", "sync",
 	}
 
 	for _, method := range methods {

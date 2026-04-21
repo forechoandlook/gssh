@@ -128,42 +128,16 @@ func TestHandler_HandleAllMethodsValid(t *testing.T) {
 		t.Errorf("expected error for scp")
 	}
 
-	// sftp_list
+	// sync
 	req = protocol.Request{
 		JSONRPC: "2.0",
-		Method:  "sftp_list",
-		Params:  json.RawMessage(`{"session_id":"test", "path":"/"}`),
+		Method:  "sync",
+		Params:  json.RawMessage(`{"session_id":"test", "source":"/tmp/src", "dest":"/tmp/dst"}`),
 	}
 	reqData, _ = json.Marshal(req)
 	respData, _ = h.Handle(reqData)
 	json.Unmarshal(respData, &resp)
 	if resp.Error == nil {
-		t.Errorf("expected error for sftp_list")
-	}
-
-	// sftp_mkdir
-	req = protocol.Request{
-		JSONRPC: "2.0",
-		Method:  "sftp_mkdir",
-		Params:  json.RawMessage(`{"session_id":"test", "path":"/"}`),
-	}
-	reqData, _ = json.Marshal(req)
-	respData, _ = h.Handle(reqData)
-	json.Unmarshal(respData, &resp)
-	if resp.Error == nil {
-		t.Errorf("expected error for sftp_mkdir")
-	}
-
-	// sftp_remove
-	req = protocol.Request{
-		JSONRPC: "2.0",
-		Method:  "sftp_remove",
-		Params:  json.RawMessage(`{"session_id":"test", "path":"/"}`),
-	}
-	reqData, _ = json.Marshal(req)
-	respData, _ = h.Handle(reqData)
-	json.Unmarshal(respData, &resp)
-	if resp.Error == nil {
-		t.Errorf("expected error for sftp_remove")
+		t.Errorf("expected error for sync")
 	}
 }

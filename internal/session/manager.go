@@ -829,8 +829,8 @@ func (m *Manager) SCP(sessionID, source, dest string, isUpload bool) (*protocol.
 	}, nil
 }
 
-// SFTPList lists files in a remote directory
-func (m *Manager) SFTPList(sessionID, path string) ([]string, error) {
+// Sync syncs a local directory to a remote directory, skipping files matching ignorePatterns.
+func (m *Manager) Sync(sessionID, source, dest string, ignorePatterns []string) (*protocol.SCPResult, error) {
 	m.mu.RLock()
 	var ms *ManagedSession
 	if sessionID != "" {
@@ -859,73 +859,25 @@ func (m *Manager) SFTPList(sessionID, path string) ([]string, error) {
 	}
 	defer sftpClient.Close()
 
-	return sftpClient.List(path)
-}
+	start := time.Now()
+	bytes, transferErr := sftpClient.SyncWithIgnore(source, dest, ignorePatterns)
+	duration := time.Since(start).Milliseconds()
 
-// SFTPMkdir creates a remote directory
-func (m *Manager) SFTPMkdir(sessionID, path string) error {
-	m.mu.RLock()
-	var ms *ManagedSession
-	if sessionID != "" {
-		ms = m.sessions[sessionID]
-	} else if m.defaultID != "" {
-		ms = m.sessions[m.defaultID]
-	}
-	m.mu.RUnlock()
-
-	if ms == nil {
-		return fmt.Errorf("session not found")
+	if transferErr != nil {
+		return &protocol.SCPResult{
+			Success:  false,
+			Message:  transferErr.Error(),
+			Bytes:    bytes,
+			Duration: duration,
+		}, nil
 	}
 
-	ms.mu.Lock()
-	ms.lastActivity = time.Now()
-	sshClient := ms.SSHClient
-	ms.mu.Unlock()
-
-	if sshClient == nil {
-		return fmt.Errorf("session not connected")
-	}
-
-	sftpClient, err := sshClient.NewSFTPClient()
-	if err != nil {
-		return fmt.Errorf("failed to create SFTP client: %w", err)
-	}
-	defer sftpClient.Close()
-
-	return sftpClient.Mkdir(path)
-}
-
-// SFTPRemove removes a remote file
-func (m *Manager) SFTPRemove(sessionID, path string) error {
-	m.mu.RLock()
-	var ms *ManagedSession
-	if sessionID != "" {
-		ms = m.sessions[sessionID]
-	} else if m.defaultID != "" {
-		ms = m.sessions[m.defaultID]
-	}
-	m.mu.RUnlock()
-
-	if ms == nil {
-		return fmt.Errorf("session not found")
-	}
-
-	ms.mu.Lock()
-	ms.lastActivity = time.Now()
-	sshClient := ms.SSHClient
-	ms.mu.Unlock()
-
-	if sshClient == nil {
-		return fmt.Errorf("session not connected")
-	}
-
-	sftpClient, err := sshClient.NewSFTPClient()
-	if err != nil {
-		return fmt.Errorf("failed to create SFTP client: %w", err)
-	}
-	defer sftpClient.Close()
-
-	return sftpClient.Remove(path)
+	return &protocol.SCPResult{
+		Success:  true,
+		Message:  fmt.Sprintf("Synced %d bytes in %dms", bytes, duration),
+		Bytes:    bytes,
+		Duration: duration,
+	}, nil
 }
 
 // monitorReconnect monitors connection, auto-reconnects, and releases idle sessions

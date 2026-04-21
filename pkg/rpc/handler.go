@@ -118,26 +118,12 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 		}
 		result, err = h.manager.SCP(params.SessionID, params.Source, params.Dest, params.IsUpload)
 
-	case "sftp_list":
-		var params protocol.SFTPParams
+	case "sync":
+		var params protocol.SyncParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return h.errorResponse(req.ID, -32602, "Invalid params")
 		}
-		result, err = h.manager.SFTPList(params.SessionID, params.Path)
-
-	case "sftp_mkdir":
-		var params protocol.SFTPParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return h.errorResponse(req.ID, -32602, "Invalid params")
-		}
-		err = h.manager.SFTPMkdir(params.SessionID, params.Path)
-
-	case "sftp_remove":
-		var params protocol.SFTPParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return h.errorResponse(req.ID, -32602, "Invalid params")
-		}
-		err = h.manager.SFTPRemove(params.SessionID, params.Path)
+		result, err = h.manager.Sync(params.SessionID, params.Source, params.Dest, params.IgnorePatterns)
 
 	default:
 		return h.errorResponse(req.ID, -32601, fmt.Sprintf("Method not found: %s", req.Method))

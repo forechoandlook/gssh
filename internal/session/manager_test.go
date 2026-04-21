@@ -553,17 +553,11 @@ func TestManagerExecTimeout(t *testing.T) {
 func TestManagerSFTP_NoSession(t *testing.T) {
 	manager := NewManager()
 
-	if _, err := manager.SFTPList("invalid", "/tmp"); err == nil {
-		t.Error("expected error for non-existent session in SFTPList")
-	}
-	if err := manager.SFTPMkdir("invalid", "/tmp/newdir"); err == nil {
-		t.Error("expected error for non-existent session in SFTPMkdir")
-	}
-	if err := manager.SFTPRemove("invalid", "/tmp/file"); err == nil {
-		t.Error("expected error for non-existent session in SFTPRemove")
-	}
 	if _, err := manager.SCP("invalid", "src", "dst", true); err == nil {
 		t.Error("expected error for non-existent session in SCP")
+	}
+	if _, err := manager.Sync("invalid", "/tmp/src", "/tmp/dst", nil); err == nil {
+		t.Error("expected error for non-existent session in Sync")
 	}
 }
 
@@ -892,27 +886,15 @@ func TestManagerSFTPMethodsWithConnectedSession(t *testing.T) {
 		t.Fatalf("expected successful connection, got error: %v", err)
 	}
 
-	// Our mock dummy server does NOT support SFTP, so all these should fail specifically with a "failed to create SFTP client" error, which gives us coverage on the success path right up until sftpClient creation.
-
-	_, err = manager.SFTPList(sess.ID, "/tmp")
-	if err == nil {
-		t.Errorf("expected error for SFTPList due to unsupported subsystem")
-	}
-
-	err = manager.SFTPMkdir(sess.ID, "/tmp/dir")
-	if err == nil {
-		t.Errorf("expected error for SFTPMkdir due to unsupported subsystem")
-	}
-
-	err = manager.SFTPRemove(sess.ID, "/tmp/file")
-	if err == nil {
-		t.Errorf("expected error for SFTPRemove due to unsupported subsystem")
-	}
-
-	// Also test SCP failure due to SFTP client creation failure
+	// Our mock dummy server does NOT support SFTP, so these should fail with "failed to create SFTP client".
 	_, err = manager.SCP(sess.ID, "/tmp/source", "/tmp/dest", true)
 	if err == nil {
 		t.Errorf("expected error for SCP due to unsupported subsystem")
+	}
+
+	_, err = manager.Sync(sess.ID, "/tmp/source", "/tmp/dest", nil)
+	if err == nil {
+		t.Errorf("expected error for Sync due to unsupported subsystem")
 	}
 }
 
@@ -932,23 +914,13 @@ func TestManagerSessionNotConnected(t *testing.T) {
 		t.Errorf("expected error for AddForward with disconnected session")
 	}
 
-	_, err = manager.SFTPList("dummy", "/tmp")
-	if err == nil {
-		t.Errorf("expected error for SFTPList with disconnected session")
-	}
-
-	err = manager.SFTPMkdir("dummy", "/tmp/dir")
-	if err == nil {
-		t.Errorf("expected error for SFTPMkdir with disconnected session")
-	}
-
-	err = manager.SFTPRemove("dummy", "/tmp/file")
-	if err == nil {
-		t.Errorf("expected error for SFTPRemove with disconnected session")
-	}
-
 	_, err = manager.SCP("dummy", "/tmp/source", "/tmp/dest", true)
 	if err == nil {
 		t.Errorf("expected error for SCP with disconnected session")
+	}
+
+	_, err = manager.Sync("dummy", "/tmp/source", "/tmp/dest", nil)
+	if err == nil {
+		t.Errorf("expected error for Sync with disconnected session")
 	}
 }
