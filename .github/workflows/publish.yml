@@ -164,7 +164,8 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          cp -r npm dist/gssh-main
+          mkdir -p dist/gssh-main
+          cp -r npm/. dist/gssh-main/
           cp README.md dist/gssh-main/ 2>/dev/null || true
           cd dist/gssh-main
           npm version "$VERSION" --no-git-tag-version --allow-same-version
