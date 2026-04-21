@@ -307,7 +307,7 @@ func TestManagerConcurrentStress(t *testing.T) {
 		go func(id int) {
 			// Randomly perform operations
 			if id%3 == 0 {
-				manager.Exec(sess.ID, "echo hello", 5, false, "", "", false)
+				manager.Exec(sess.ID, "echo hello", 5, false, "", "", false, false, "", "", false)
 			} else if id%3 == 1 {
 				manager.List()
 			} else {
@@ -453,7 +453,7 @@ func TestManagerExecSudoCommandNotDoubleWrapped(t *testing.T) {
 	// Command with pipe — needsShell() returns true, so Exec() wraps it in /bin/sh -c.
 	// execSudo must NOT wrap it a second time.
 	cmd := "echo hello | grep hello"
-	_, _ = manager.Exec(sess.ID, cmd, 5, true, "sudopass", "", false)
+	_, _ = manager.Exec(sess.ID, cmd, 5, true, "sudopass", "", false, false, "", "", false)
 
 	select {
 	case actual := <-commands:
@@ -467,6 +467,53 @@ func TestManagerExecSudoCommandNotDoubleWrapped(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no command captured within 5s")
+	}
+}
+
+func TestManagerExecSuCommandShape(t *testing.T) {
+	overrideHomeDir(t)
+	host, port, commands, cleanup := startCapturingSSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		cmd      string
+		password string
+		suUser   string
+		suLogin  bool
+		wantUser string
+		wantDash bool
+	}{
+		{"root no password", "whoami", "", "", false, "root", false},
+		{"root with password", "whoami", "secret", "", false, "root", false},
+		{"custom user with password", "whoami", "secret", "www-data", false, "www-data", false},
+		{"login shell", "whoami", "secret", "", true, "root", true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _ = manager.Exec(sess.ID, tc.cmd, 5, false, "", "", false, true, tc.password, tc.suUser, tc.suLogin)
+			select {
+			case actual := <-commands:
+				if !strings.Contains(actual, "su") {
+					t.Errorf("expected su in command, got: %s", actual)
+				}
+				if !strings.Contains(actual, tc.wantUser) {
+					t.Errorf("expected user %q in command, got: %s", tc.wantUser, actual)
+				}
+				if tc.wantDash && !strings.Contains(actual, "su -") {
+					t.Errorf("expected login shell (su -) in command, got: %s", actual)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no command captured within 5s")
+			}
+		})
 	}
 }
 
@@ -485,7 +532,7 @@ func TestManagerExecTimeout(t *testing.T) {
 	// This command takes 2 seconds on our dummy server
 	// Set timeout to 1 second
 	start := time.Now()
-	res, err := manager.Exec(sess.ID, "sleep 2", 1, false, "", "", false)
+	res, err := manager.Exec(sess.ID, "sleep 2", 1, false, "", "", false, false, "", "", false)
 
 	elapsed := time.Since(start)
 
@@ -552,12 +599,12 @@ func TestManagerUse_EmptyAndInvalid(t *testing.T) {
 func TestManagerExec_NoSession(t *testing.T) {
 	manager := NewManager()
 
-	_, err := manager.Exec("", "ls", 10, false, "", "", false)
+	_, err := manager.Exec("", "ls", 10, false, "", "", false, false, "", "", false)
 	if err == nil {
 		t.Error("expected error for empty session id")
 	}
 
-	_, err = manager.Exec("invalid", "ls", 10, false, "", "", false)
+	_, err = manager.Exec("invalid", "ls", 10, false, "", "", false, false, "", "", false)
 	if err == nil {
 		t.Error("expected error for non-existent session id")
 	}
@@ -748,7 +795,7 @@ func TestManager_LastCmd(t *testing.T) {
 	cmdStr := "echo test_last_cmd"
 
 	// Exec the command
-	_, err = manager.Exec(sess.ID, cmdStr, 5, false, "", "", false)
+	_, err = manager.Exec(sess.ID, cmdStr, 5, false, "", "", false, false, "", "", false)
 	if err != nil {
 		t.Fatalf("exec error: %v", err)
 	}

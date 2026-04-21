@@ -326,7 +326,7 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 }
 
 // Exec executes a command on a session
-func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPassword string, sudoUser string, sudoLogin bool) (*protocol.ExecResult, error) {
+func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPassword string, sudoUser string, sudoLogin bool, su bool, suPassword string, suUser string, suLogin bool) (*protocol.ExecResult, error) {
 	m.mu.RLock()
 	var ms *ManagedSession
 	if sessionID != "" {
@@ -362,6 +362,10 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 
 	if sudo {
 		return m.execSudo(session, fullCmd, sudoPassword, sudoUser, sudoLogin, timeout)
+	}
+
+	if su {
+		return m.execSu(session, fullCmd, suPassword, suUser, suLogin, timeout)
 	}
 
 	return m.execNormal(session, fullCmd, timeout, command, ms)
@@ -435,6 +439,97 @@ func (m *Manager) execSudo(session *ssh.Session, command, password, sudoUser str
 			session.Signal(ssh.SIGKILL)
 			session.Close()
 			<-done // wait for goroutine to finish
+			return &protocol.ExecResult{Stdout: "", Stderr: "", ExitCode: -1}, fmt.Errorf("command timed out")
+		}
+	} else {
+		res = <-done
+	}
+
+	if res.exitErr != nil {
+		if exitErr, ok := res.exitErr.(*ssh.ExitError); ok {
+			return &protocol.ExecResult{
+				Stdout:   string(res.stdoutBuf),
+				Stderr:   string(res.stderrBuf),
+				ExitCode: exitErr.ExitStatus(),
+			}, nil
+		}
+		return &protocol.ExecResult{
+			Stdout:   string(res.stdoutBuf),
+			Stderr:   string(res.stderrBuf),
+			ExitCode: 0,
+		}, nil
+	}
+
+	return &protocol.ExecResult{
+		Stdout:   string(res.stdoutBuf),
+		Stderr:   string(res.stderrBuf),
+		ExitCode: 0,
+	}, nil
+}
+
+// execSu runs a command with su
+func (m *Manager) execSu(session *ssh.Session, command, password, suUser string, suLogin bool, timeout int) (*protocol.ExecResult, error) {
+	user := suUser
+	if user == "" {
+		user = "root"
+	}
+
+	var suBase string
+	if suLogin {
+		suBase = fmt.Sprintf("su - %s", user)
+	} else {
+		suBase = fmt.Sprintf("su %s", user)
+	}
+
+	type result struct {
+		stdoutBuf []byte
+		stderrBuf []byte
+		exitErr   error
+	}
+	done := make(chan result, 1)
+
+	go func() {
+		stdout, err := session.StdoutPipe()
+		if err != nil {
+			done <- result{nil, nil, err}
+			return
+		}
+		stderr, err := session.StderrPipe()
+		if err != nil {
+			done <- result{nil, nil, err}
+			return
+		}
+
+		var cmdToRun string
+		if password != "" {
+			// su reads password from stdin when not on a tty
+			inner := fmt.Sprintf("echo '%s' | %s -c %q", password, suBase, command)
+			cmdToRun = fmt.Sprintf("/bin/sh -c %q", inner)
+		} else {
+			cmdToRun = fmt.Sprintf("%s -c %q", suBase, command)
+		}
+
+		if err := session.Start(cmdToRun); err != nil {
+			done <- result{nil, nil, err}
+			return
+		}
+
+		stdoutBuf, _ := io.ReadAll(stdout)
+		stderrBuf, _ := io.ReadAll(stderr)
+		err = session.Wait()
+		done <- result{stdoutBuf, stderrBuf, err}
+	}()
+
+	var res result
+	if timeout > 0 {
+		timer := time.NewTimer(time.Duration(timeout) * time.Second)
+		select {
+		case res = <-done:
+			timer.Stop()
+		case <-timer.C:
+			session.Signal(ssh.SIGKILL)
+			session.Close()
+			<-done
 			return &protocol.ExecResult{Stdout: "", Stderr: "", ExitCode: -1}, fmt.Errorf("command timed out")
 		}
 	} else {

@@ -89,6 +89,10 @@ type ExecParams struct {
 	SudoPassword string `json:"sudo_password,omitempty"`
 	SudoUser     string `json:"sudo_user,omitempty"`  // -u 指定用户
 	SudoLogin    bool   `json:"sudo_login,omitempty"` // -i login shell
+	Su           bool   `json:"su,omitempty"`         // 是否以 su 运行
+	SuPassword   string `json:"su_password,omitempty"`
+	SuUser       string `json:"su_user,omitempty"`  // 切换到指定用户（默认 root）
+	SuLogin      bool   `json:"su_login,omitempty"` // su - login shell
 }
 
 type ForwardParams struct {

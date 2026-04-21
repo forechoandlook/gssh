@@ -82,7 +82,7 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return h.errorResponse(req.ID, -32602, "Invalid params")
 		}
-		result, err = h.manager.Exec(params.SessionID, params.Command, params.Timeout, params.Sudo, params.SudoPassword, params.SudoUser, params.SudoLogin)
+		result, err = h.manager.Exec(params.SessionID, params.Command, params.Timeout, params.Sudo, params.SudoPassword, params.SudoUser, params.SudoLogin, params.Su, params.SuPassword, params.SuUser, params.SuLogin)
 
 	case "list":
 		result = h.manager.List()

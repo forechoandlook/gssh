@@ -463,6 +463,11 @@ func handleExec(args []string, socketPath string) error {
 	sudoUser := fs.String("sudo-user", "", "Run command as specified user (-u)")
 	sudoLogin := fs.Bool("sudo-login", false, "Run sudo with login shell (-i)")
 	askSudoPassword := fs.Bool("ask-sudo-pass", false, "Interactively ask for sudo password")
+	useSu := fs.Bool("su", false, "Run command with su (for systems without sudo)")
+	suPassword := fs.String("su-password", "", "su password")
+	suUser := fs.String("su-user", "", "Switch to specified user (default: root)")
+	suLogin := fs.Bool("su-login", false, "Run su with login shell (su -)")
+	askSuPassword := fs.Bool("ask-su-pass", false, "Interactively ask for su password")
 
 	fs.Parse(args)
 
@@ -481,6 +486,14 @@ func handleExec(args []string, socketPath string) error {
 		*sudoPassword = p
 	}
 
+	if *useSu && *askSuPassword && *suPassword == "" {
+		p, err := readPassword()
+		if err != nil {
+			return fmt.Errorf("failed to read su password: %w", err)
+		}
+		*suPassword = p
+	}
+
 	params := protocol.ExecParams{
 		SessionID:    *sessionID,
 		Command:      command,
@@ -489,6 +502,10 @@ func handleExec(args []string, socketPath string) error {
 		SudoPassword: *sudoPassword,
 		SudoUser:     *sudoUser,
 		SudoLogin:    *sudoLogin,
+		Su:           *useSu,
+		SuPassword:   *suPassword,
+		SuUser:       *suUser,
+		SuLogin:      *suLogin,
 	}
 
 	result, err := sendRequest(socketPath, "exec", params)
@@ -1529,6 +1546,11 @@ Options:
   --sudo-password      sudo password
   --sudo-user          Run command as specified user (-u)
   --sudo-login         Run sudo with login shell (-i)
+  --su                 Enable su mode (for systems without sudo)
+  --ask-su-pass        Ask for su password interactively
+  --su-password        su password
+  --su-user            Switch to specified user (default: root)
+  --su-login           Run su with login shell (su -)
   --save <alias>       Save session as alias (for use command)
   --list               List saved session aliases (for use command)
   --forget <alias>     Remove saved alias (for use command)
