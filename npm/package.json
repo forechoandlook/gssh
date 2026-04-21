@@ -1,0 +1,18 @@
+{
+  "name": "@zzzwy/gssh",
+  "version": "0.0.0",
+  "description": "SSH Session Manager for Agents - Stateless SSH client with SFTP support",
+  "os": ["darwin", "linux", "win32"],
+  "cpu": ["x64", "arm64"],
+  "engines": { "node": ">=14.0.0" },
+  "preferGlobal": true,
+  "license": "MIT",
+  "bin": {
+    "gssh": "./bin-wrapper.js",
+    "gssh-daemon": "./daemon-wrapper.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/forechoandlook/gssh.git"
+  }
+}

@@ -10,12 +10,68 @@ env:
   NODE_VERSION: '20'
 
 jobs:
-  # 发布平台专属二进制包 (@zzzwy/gssh-{os}-{arch})
+  # ────────────────────────────────────────────────
+  # Build all platforms once, share via artifact
+  # ────────────────────────────────────────────────
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.VERSION }}
+      commit:  ${{ steps.version.outputs.COMMIT_SHORT }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Get version
+        id: version
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          COMMIT_SHORT="${GITHUB_SHA::7}"
+          echo "VERSION=$VERSION"       >> $GITHUB_OUTPUT
+          echo "COMMIT_SHORT=$COMMIT_SHORT" >> $GITHUB_OUTPUT
+
+      - name: Build all platforms
+        run: |
+          V="${{ steps.version.outputs.VERSION }}"
+          C="${{ steps.version.outputs.COMMIT_SHORT }}"
+          LDFLAGS="-s -w -X main.version=$V -X main.commit=$C"
+          mkdir -p bin
+
+          for t in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
+            GOOS=$(echo $t | awk '{print $1}')
+            GOARCH=$(echo $t | awk '{print $2}')
+            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH \
+              go build -ldflags="$LDFLAGS" -o "bin/gssh-${GOOS}-${GOARCH}" ./cmd/gssh
+            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH \
+              go build -ldflags="$LDFLAGS" -o "bin/gssh-daemon-${GOOS}-${GOARCH}" ./cmd/daemon
+          done
+
+          # Windows
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+            go build -ldflags="$LDFLAGS" -o "bin/gssh-windows-amd64.exe" ./cmd/gssh
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+            go build -ldflags="$LDFLAGS" -o "bin/gssh-daemon-windows-amd64.exe" ./cmd/daemon
+
+      - name: Upload binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gssh-binaries
+          path: bin/
+          retention-days: 1
+
+  # ────────────────────────────────────────────────
+  # Publish platform-specific npm packages
+  # ────────────────────────────────────────────────
   publish-npm:
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
 
     strategy:
       fail-fast: false
@@ -48,289 +104,105 @@ jobs:
             ext: ".exe"
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Setup Node
+        uses: actions/setup-node@v4
         with:
-          go-version: ${{ env.GO_VERSION }}
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: 'https://registry.npmjs.org'
 
-      - name: Get version and commit
-        id: version
-        run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
-          COMMIT_SHORT="${GITHUB_SHA::7}"
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "COMMIT_SHORT=$COMMIT_SHORT" >> $GITHUB_OUTPUT
-          echo "Publishing version: $VERSION ($COMMIT_SHORT)"
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: gssh-binaries
+          path: bin/
 
-      - name: Build
+      - name: Publish platform package
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: '0'
-        run: |
-          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }} -X main.commit=${{ steps.version.outputs.COMMIT_SHORT }}" -o "bin/gssh${{ matrix.ext }}" ./cmd/gssh
-          go build -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }} -X main.commit=${{ steps.version.outputs.COMMIT_SHORT }}" -o "bin/gssh-daemon${{ matrix.ext }}" ./cmd/daemon
-
-      - name: Create platform package
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           PKG_NAME="@zzzwy/gssh-${{ matrix.platform }}-${{ matrix.arch }}"
           PKG_DIR="dist/${PKG_NAME//\//-}"
           mkdir -p "$PKG_DIR"
-          cp "bin/gssh${{ matrix.ext }}" "$PKG_DIR/gssh${{ matrix.ext }}"
-          cp "bin/gssh-daemon${{ matrix.ext }}" "$PKG_DIR/gssh-daemon${{ matrix.ext }}"
 
-          cat > "$PKG_DIR/package.json" << PKGJSON
-          {
-            "name": "${PKG_NAME}",
-            "version": "${{ steps.version.outputs.VERSION }}",
-            "description": "gssh binary for ${{ matrix.platform }}/${{ matrix.arch }}",
-            "os": ["${{ matrix.platform }}"],
-            "cpu": ["${{ matrix.arch }}"],
-            "engines": { "node": ">=14.0.0" },
-            "license": "MIT"
-          }
-          PKGJSON
+          SRC="bin/gssh-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}"
+          SRC_D="bin/gssh-daemon-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}"
+          chmod +x "$SRC" "$SRC_D"
+          cp "$SRC"   "$PKG_DIR/gssh${{ matrix.ext }}"
+          cp "$SRC_D" "$PKG_DIR/gssh-daemon${{ matrix.ext }}"
 
-      - name: Pack platform package
-        run: |
-          PKG_DIR="dist/@zzzwy-gssh-${{ matrix.platform }}-${{ matrix.arch }}"
-          cd "$PKG_DIR" && npm pack
+          cat > "$PKG_DIR/package.json" <<PKGJSON
+{
+  "name": "${PKG_NAME}",
+  "version": "${VERSION}",
+  "description": "gssh binary for ${{ matrix.platform }}/${{ matrix.arch }}",
+  "os": ["${{ matrix.platform }}"],
+  "cpu": ["${{ matrix.arch }}"],
+  "engines": { "node": ">=14.0.0" },
+  "license": "MIT"
+}
+PKGJSON
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Publish platform package
-        run: |
-          PKG_DIR="dist/@zzzwy-gssh-${{ matrix.platform }}-${{ matrix.arch }}"
-          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > "$PKG_DIR/.npmrc"
           cd "$PKG_DIR" && npm publish --access public
 
-  # 发布主 @zzzwy/gssh 包 (跨平台重定向)
+  # ────────────────────────────────────────────────
+  # Publish main @zzzwy/gssh package
+  # ────────────────────────────────────────────────
   publish-npm-main:
+    needs: [build, publish-npm]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
-    needs: publish-npm
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Get version and commit
-        id: version
-        run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
-          COMMIT_SHORT="${GITHUB_SHA::7}"
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "COMMIT_SHORT=$COMMIT_SHORT" >> $GITHUB_OUTPUT
-          echo "Publishing version: $VERSION ($COMMIT_SHORT)"
-
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-
-      - name: Create main package
-        run: |
-          mkdir -p dist/zzzwy-gssh
-
-          # resolve-platform-pkg.js: shared helper to locate the platform binary dir
-          cat > dist/zzzwy-gssh/resolve-platform-pkg.js << 'RESOLVE'
-          var path = require('path');
-          var child_process = require('child_process');
-          var os = require('os');
-
-          function resolvePlatformPkg() {
-            var p = process.platform; // 'darwin', 'linux', 'win32'
-            var a = process.arch;     // 'x64', 'arm64'
-            var plat = p === 'win32' ? 'win32' : p; // future-proofing
-            var arch = a;             // npm uses 'x64'/'arm64' directly
-            var name = '@zzzwy/gssh-' + plat + '-' + arch;
-            var npmPrefix = child_process.execSync('npm config get prefix', { encoding: 'utf8' }).trim();
-            var pkgDir = path.join(npmPrefix, 'lib', 'node_modules', name);
-            var ext = process.platform === 'win32' ? '.exe' : '';
-            return {
-              name: name,
-              pkgDir: pkgDir,
-              bin: path.join(pkgDir, 'gssh' + ext),
-              daemonBin: path.join(pkgDir, 'gssh-daemon' + ext),
-              npmPrefix: npmPrefix,
-              ext: ext,
-            };
-          }
-
-          module.exports = resolvePlatformPkg;
-          RESOLVE
-
-          # bin-wrapper.js: auto-installs platform binary, ensures daemon is running, then runs gssh
-          cat > dist/zzzwy-gssh/bin-wrapper.js << 'WRAPPER'
-          #!/usr/bin/env node
-          var net = require('net');
-          var path = require('path');
-          var fs = require('fs');
-          var child_process = require('child_process');
-          var os = require('os');
-          var resolvePlatformPkg = require('./resolve-platform-pkg.js');
-
-          var DAEMON_HOST = '127.0.0.1';
-          var DAEMON_PORT = 7272;
-          var DAEMON_ADDR = DAEMON_HOST + ':' + DAEMON_PORT;
-
-          var pkg = resolvePlatformPkg();
-          var expectedVersion = require('./package.json').version;
-
-          // Check if platform binary is missing or outdated
-          function needsInstall() {
-            if (!fs.existsSync(pkg.bin)) return true;
-            try {
-              var pkgJson = JSON.parse(fs.readFileSync(path.join(pkg.pkgDir, 'package.json'), 'utf8'));
-              return pkgJson.version !== expectedVersion;
-            } catch(e) { return true; }
-          }
-
-          if (needsInstall()) {
-            console.error('gssh: installing platform binary ' + pkg.name + '@' + expectedVersion + '...');
-            var daemonSymlink = path.join(pkg.npmPrefix, 'bin', 'gssh-daemon' + pkg.ext);
-            var tmpDir = path.join(os.tmpdir(), 'gssh-install-' + Date.now());
-            child_process.execSync(
-              'mkdir -p ' + tmpDir + ' && cd ' + tmpDir +
-              ' && npm pack ' + pkg.name + '@' + expectedVersion + ' && tar -xzf *.tgz && rm *.tgz',
-              { stdio: 'inherit' }
-            );
-            var extracted = path.join(tmpDir, 'package');
-            try { fs.rmSync(pkg.pkgDir, { recursive: true }); } catch(_) {}
-            fs.mkdirSync(path.dirname(pkg.pkgDir), { recursive: true });
-            fs.renameSync(extracted, pkg.pkgDir);
-            // Replace daemon-wrapper.js symlink with actual binary so pm2/users can call it directly
-            try { fs.unlinkSync(daemonSymlink); } catch(_) {}
-            fs.copyFileSync(pkg.daemonBin, daemonSymlink);
-            fs.chmodSync(daemonSymlink, 0o755);
-            fs.rmSync(tmpDir, { recursive: true, force: true });
-            console.log('gssh ' + expectedVersion + ' installed');
-          }
-
-          // Check if daemon is running, start it if not, then exec gssh
-          var client = net.createConnection({ host: DAEMON_HOST, port: DAEMON_PORT });
-          client.setTimeout(500);
-          var daemonRunning = false;
-          client.on('connect', function() { daemonRunning = true; client.destroy(); });
-          client.on('error', function() {});
-          client.on('timeout', function() { client.destroy(); });
-          client.on('close', function() {
-            if (!daemonRunning) {
-              console.error('gssh: starting daemon on ' + DAEMON_ADDR + '...');
-              child_process.spawn(pkg.daemonBin, ['-addr', DAEMON_ADDR], {
-                stdio: 'ignore', detached: true, shell: false
-              }).unref();
-              setTimeout(runGssh, 800);
-            } else {
-              runGssh();
-            }
-          });
-
-          function runGssh() {
-            var c = child_process.spawn(pkg.bin, ['-addr', DAEMON_ADDR].concat(process.argv.slice(2)), { stdio: 'inherit' });
-            c.on('exit', function(code) { process.exit(code || 0); });
-          }
-          WRAPPER
-
-          # daemon-wrapper.js: thin wrapper so `gssh-daemon` works as a named command
-          cat > dist/zzzwy-gssh/daemon-wrapper.js << 'DWRAPPER'
-          #!/usr/bin/env node
-          var child_process = require('child_process');
-          var resolvePlatformPkg = require('./resolve-platform-pkg.js');
-          var pkg = resolvePlatformPkg();
-          var c = child_process.spawn(pkg.daemonBin, process.argv.slice(2), { stdio: 'inherit' });
-          c.on('exit', function(code) { process.exit(code || 0); });
-          DWRAPPER
-
-          # package.json for main redirect package
-          cat > dist/zzzwy-gssh/package.json << PKGJSON
-          {
-            "name": "@zzzwy/gssh",
-            "version": "${{ steps.version.outputs.VERSION }}",
-            "description": "SSH Session Manager for Agents - Stateless SSH client with SFTP support",
-            "os": ["darwin", "linux", "win32"],
-            "cpu": ["x64", "arm64"],
-            "engines": { "node": ">=14.0.0" },
-            "preferGlobal": true,
-            "license": "MIT",
-            "bin": {
-              "gssh": "./bin-wrapper.js",
-              "gssh-daemon": "./daemon-wrapper.js"
-            }
-          }
-          PKGJSON
-
-          cp README.md dist/zzzwy-gssh/ 2>/dev/null || true
-
-      - name: Pack main package
-        run: |
-          cd dist/zzzwy-gssh && npm pack
+          registry-url: 'https://registry.npmjs.org'
 
       - name: Publish main package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > dist/zzzwy-gssh/.npmrc
-          cd dist/zzzwy-gssh && npm publish --access public
+          cp -r npm dist/gssh-main
+          cp README.md dist/gssh-main/ 2>/dev/null || true
+          cd dist/gssh-main
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm publish --access public
 
+  # ────────────────────────────────────────────────
+  # Publish GitHub release assets
+  # ────────────────────────────────────────────────
   publish-github:
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
-    strategy:
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-          - goos: linux
-            goarch: arm64
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
-            goarch: arm64
-          - goos: windows
-            goarch: amd64
-
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Download binaries
+        uses: actions/download-artifact@v4
         with:
-          go-version: ${{ env.GO_VERSION }}
+          name: gssh-binaries
+          path: bin/
 
-      - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: '0'
-        run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
-          COMMIT_SHORT="${GITHUB_SHA::7}"
-          EXT=""
-          if [ "$GOOS" = "windows" ]; then
-            EXT=".exe"
-          fi
-          go build -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT_SHORT" -o "gssh-${GOOS}-${GOARCH}${EXT}" ./cmd/gssh
-          go build -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT_SHORT" -o "gssh-daemon-${GOOS}-${GOARCH}${EXT}" ./cmd/daemon
-
-      - name: Upload Release Asset
+      - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref }}
-          files: |
-            gssh-${{ matrix.goos }}-${{ matrix.goarch }}*
-            gssh-daemon-${{ matrix.goos }}-${{ matrix.goarch }}*
+          files: bin/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # ────────────────────────────────────────────────
   # Publish to forechoandlook/public_tools
+  # ────────────────────────────────────────────────
   publish-public-tools:
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -338,72 +210,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Download binaries
+        uses: actions/download-artifact@v4
         with:
-          go-version: ${{ env.GO_VERSION }}
+          name: gssh-binaries
+          path: bin/
 
-      - name: Get version and commit
-        id: version
+      - name: Package tar.gz
         run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
-          COMMIT_SHORT="${GITHUB_SHA::7}"
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "COMMIT_SHORT=$COMMIT_SHORT" >> $GITHUB_OUTPUT
-          echo "Publishing to public_tools: $VERSION ($COMMIT_SHORT)"
-
-      - name: Build binaries for all platforms
-        run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
-          COMMIT_SHORT="${{ steps.version.outputs.COMMIT_SHORT }}"
-
-          # Build for 4 platforms: linux/darwin × amd64/arm64
-          for platform_tuple in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
-            GOOS=$(echo $platform_tuple | awk '{print $1}')
-            GOARCH=$(echo $platform_tuple | awk '{print $2}')
+          for t in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
+            GOOS=$(echo $t | awk '{print $1}')
+            GOARCH=$(echo $t | awk '{print $2}')
             PLATFORM="${GOOS}-${GOARCH}"
-
-            echo "Building for $PLATFORM..."
-
-            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH \
-              go build -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT_SHORT" \
-              -o "gssh-${PLATFORM}" ./cmd/gssh
-
-            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH \
-              go build -ldflags="-s -w -X main.version=$VERSION -X main.commit=$COMMIT_SHORT" \
-              -o "gssh-daemon-${PLATFORM}" ./cmd/daemon
+            tar -czf "gssh-${PLATFORM}.tar.gz" \
+              -C bin "gssh-${PLATFORM}" "gssh-daemon-${PLATFORM}"
           done
 
-      - name: Package binaries as tar.gz
-        run: |
-          for platform_tuple in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
-            GOOS=$(echo $platform_tuple | awk '{print $1}')
-            GOARCH=$(echo $platform_tuple | awk '{print $2}')
-            PLATFORM="${GOOS}-${GOARCH}"
+      - name: Write version file
+        run: echo "${{ needs.build.outputs.version }}+${{ needs.build.outputs.commit }}" > version
 
-            echo "Packaging $PLATFORM..."
-            tar -czf "gssh-${PLATFORM}.tar.gz" "gssh-${PLATFORM}" "gssh-daemon-${PLATFORM}"
-          done
-
-      - name: Create version file
-        run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
-          COMMIT_SHORT="${{ steps.version.outputs.COMMIT_SHORT }}"
-          echo "${VERSION}+${COMMIT_SHORT}" > version
-
-      - name: Create versioned release in public_tools
+      - name: Upload to versioned release
         env:
           GITHUB_TOKEN: ${{ secrets.GH_PAT }}
         run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
-          gh release edit "gssh-v${VERSION}" --repo forechoandlook/public_tools \
-            --title "gssh v${VERSION}" \
-            --notes "gssh v${VERSION} release" \
-          || gh release create "gssh-v${VERSION}" --repo forechoandlook/public_tools \
-            --title "gssh v${VERSION}" \
-            --notes "gssh v${VERSION} release"
+          V="${{ needs.build.outputs.version }}"
+          gh release edit "gssh-v${V}" --repo forechoandlook/public_tools \
+            --title "gssh v${V}" --notes "gssh v${V} release" \
+          || gh release create "gssh-v${V}" --repo forechoandlook/public_tools \
+            --title "gssh v${V}" --notes "gssh v${V} release"
 
-          gh release upload "gssh-v${VERSION}" --repo forechoandlook/public_tools --clobber \
+          gh release upload "gssh-v${V}" --repo forechoandlook/public_tools --clobber \
             version \
             gssh-linux-amd64.tar.gz \
             gssh-linux-arm64.tar.gz \
@@ -412,18 +248,15 @@ jobs:
             install.sh \
             uninstall.sh
 
-      - name: Update gssh-latest release in public_tools
+      - name: Update gssh-latest release
         env:
           GITHUB_TOKEN: ${{ secrets.GH_PAT }}
         run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
+          V="${{ needs.build.outputs.version }}"
           gh release edit "gssh-latest" --repo forechoandlook/public_tools \
-            --title "gssh (latest: v${VERSION})" \
-            --notes "Latest release — v${VERSION}" \
+            --title "gssh (latest: v${V})" --notes "Latest release — v${V}" \
           || gh release create "gssh-latest" --repo forechoandlook/public_tools \
-            --title "gssh (latest: v${VERSION})" \
-            --notes "Latest release — v${VERSION}" \
-            --prerelease
+            --title "gssh (latest: v${V})" --notes "Latest release — v${V}" --prerelease
 
           gh release upload "gssh-latest" --repo forechoandlook/public_tools --clobber \
             version \
@@ -441,11 +274,11 @@ jobs:
           git clone https://x-access-token:${GITHUB_TOKEN}@github.com/forechoandlook/public_tools.git _public_tools
           mkdir -p _public_tools/skills/gssh
           rm -rf _public_tools/skills/gssh/*
-          cp -r skill/gssh _public_tools/skills/
+          cp -r skill/gssh/. _public_tools/skills/gssh/
           cp README.md _public_tools/gssh.md
           cd _public_tools
           git config user.email "ci@github.com"
           git config user.name "GitHub Actions"
           git add .
-          git diff --cached --quiet || git commit -m "sync: gssh docs from v${{ steps.version.outputs.VERSION }}"
+          git diff --cached --quiet || git commit -m "sync: gssh docs from v${{ needs.build.outputs.version }}"
           git push
