@@ -14,7 +14,7 @@ func TestHandler_HandleAllMethods(t *testing.T) {
 	methods := []string{
 		"connect", "disconnect", "reconnect", "exec",
 		"use", "forward", "forwards", "forward_close",
-		"scp", "sync",
+		"scp", "sync", "sync_watch", "sync_list", "sync_stop",
 	}
 
 	for _, method := range methods {
@@ -33,7 +33,9 @@ func TestHandler_HandleAllMethods(t *testing.T) {
 			var resp protocol.Response
 			json.Unmarshal(respData, &resp)
 
-			if method != "forwards" {
+			noParams := method == "forwards" || method == "sync_list"
+
+			if !noParams {
 				if resp.Error == nil || resp.Error.Code != -32602 {
 					t.Errorf("expected Invalid params error for %s, got %v", method, resp.Error)
 				}
@@ -44,7 +46,7 @@ func TestHandler_HandleAllMethods(t *testing.T) {
 			reqData, _ = json.Marshal(req)
 			respData, _ = h.Handle(reqData)
 
-			if method != "forwards" {
+			if !noParams {
 				json.Unmarshal(respData, &resp)
 				// We expect an error from the manager because the params are empty/invalid for actual use
 				if resp.Error == nil {

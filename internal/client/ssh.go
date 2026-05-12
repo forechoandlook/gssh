@@ -1,6 +1,9 @@
 package client
 
 import (
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -16,18 +19,15 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-// SSHClient encapsulates SSH connection logic
 type SSHClient struct {
 	Client     *ssh.Client
 	jumpClient *SSHClient // non-nil when connected via a jump host
 }
 
-// KeyboardInteractiveHandler handles keyboard-interactive authentication
 type KeyboardInteractiveHandler struct {
 	Password string
 }
 
-// Challenge implements ssh.KeyboardInteractiveChallenge
 func (k *KeyboardInteractiveHandler) Challenge(name, instruction string, questions []string, echoes []bool) ([]string, error) {
 	answers := make([]string, len(questions))
 	for i := range questions {
@@ -36,8 +36,6 @@ func (k *KeyboardInteractiveHandler) Challenge(name, instruction string, questio
 	return answers, nil
 }
 
-// knownHostsCallback is a host key callback that implements Trust-On-First-Use (TOFU).
-// It verifies keys against known_hosts and automatically adds unknown keys.
 func knownHostsCallback(knownHostsPath string, cb ssh.HostKeyCallback) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		err := cb(hostname, remote, key)
@@ -51,7 +49,6 @@ func knownHostsCallback(knownHostsPath string, cb ssh.HostKeyCallback) ssh.HostK
 		}
 
 		if len(keyErr.Want) == 0 {
-			// Unknown key — add it (TOFU)
 			f, fErr := os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY, 0600)
 			if fErr != nil {
 				return fmt.Errorf("failed to open known_hosts for appending: %w", fErr)
@@ -70,12 +67,10 @@ func knownHostsCallback(knownHostsPath string, cb ssh.HostKeyCallback) ssh.HostK
 			return nil
 		}
 
-		// Key mismatch — security risk, reject
 		return err
 	}
 }
 
-// getHostKeyCallback returns a TOFU-aware host key callback backed by ~/.ssh/known_hosts.
 func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -104,7 +99,6 @@ func getHostKeyCallback() (ssh.HostKeyCallback, error) {
 	return knownHostsCallback(knownHostsPath, cb), nil
 }
 
-// NewSSHClient creates a new SSH client
 func NewSSHClient(user, host string, port int, authMethods ...ssh.AuthMethod) (*SSHClient, error) {
 	hostKeyCallback, err := getHostKeyCallback()
 	if err != nil {
@@ -127,60 +121,7 @@ func NewSSHClient(user, host string, port int, authMethods ...ssh.AuthMethod) (*
 	return &SSHClient{Client: client}, nil
 }
 
-// NewAuthMethodsFromKeyPath creates SSH auth methods from a key file
-func NewAuthMethodsFromKeyPath(keyPath string) ([]ssh.AuthMethod, error) {
-	keyPath = expandPath(keyPath)
-
-	key, err := os.ReadFile(keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("unable to read private key: %w", err)
-	}
-
-	signer, err := ssh.ParsePrivateKey(key)
-	if err != nil {
-		return nil, fmt.Errorf("unable to parse private key: %w", err)
-	}
-
-	return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
-}
-
-// NewAuthMethodFromPassword creates SSH auth method from password
-func NewAuthMethodFromPassword(password string) ssh.AuthMethod {
-	return ssh.Password(password)
-}
-
-// NewAuthMethodFromKeyboardInteractive creates keyboard-interactive auth
-func NewAuthMethodFromKeyboardInteractive(password string) ssh.AuthMethod {
-	handler := &KeyboardInteractiveHandler{Password: password}
-	return ssh.KeyboardInteractive(handler.Challenge)
-}
-
-// DefaultSSHKeyPaths lists the standard SSH private key locations checked for default key auth.
-var DefaultSSHKeyPaths = []string{
-	"~/.ssh/id_ed25519",
-	"~/.ssh/id_rsa",
-	"~/.ssh/id_ecdsa",
-	"~/.ssh/id_ecdsa_sk",
-	"~/.ssh/id_ed25519_sk",
-	"~/.ssh/id_dsa",
-}
-
-// FindDefaultSSHKey returns the path of the first existing default SSH key.
-// Returns empty string if no default key is found.
-func FindDefaultSSHKey() string {
-	for _, path := range DefaultSSHKeyPaths {
-		expanded := expandPath(path)
-		if _, err := os.Stat(expanded); err == nil {
-			return expanded
-		}
-	}
-	return ""
-}
-
-// Connect establishes an SSH connection.
-// When neither password nor keyPath is provided, it automatically searches
-// standard SSH key locations (~/.ssh/id_ed25519, id_rsa, etc.) for key auth.
-func Connect(user, host string, port int, password, keyPath string) (*SSHClient, error) {
+func buildAuthMethods(keyPath, password string) ([]ssh.AuthMethod, error) {
 	var authMethods []ssh.AuthMethod
 
 	if keyPath != "" {
@@ -192,12 +133,10 @@ func Connect(user, host string, port int, password, keyPath string) (*SSHClient,
 	}
 
 	if password != "" {
-		// Try both password and keyboard-interactive
 		authMethods = append(authMethods, NewAuthMethodFromPassword(password))
 		authMethods = append(authMethods, NewAuthMethodFromKeyboardInteractive(password))
 	}
 
-	// If no auth method provided, try SSH agent first, then fall back to default SSH keys
 	if len(authMethods) == 0 {
 		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
 			if agentClient, err := net.Dial("unix", sock); err == nil {
@@ -222,10 +161,61 @@ func Connect(user, host string, port int, password, keyPath string) (*SSHClient,
 		authMethods = append(authMethods, methods...)
 	}
 
+	return authMethods, nil
+}
+
+func NewAuthMethodsFromKeyPath(keyPath string) ([]ssh.AuthMethod, error) {
+	keyPath = expandPath(keyPath)
+
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("unable to read private key: %w", err)
+	}
+
+	signer, err := ssh.ParsePrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("unable to parse private key: %w", err)
+	}
+
+	return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
+}
+
+func NewAuthMethodFromPassword(password string) ssh.AuthMethod {
+	return ssh.Password(password)
+}
+
+func NewAuthMethodFromKeyboardInteractive(password string) ssh.AuthMethod {
+	handler := &KeyboardInteractiveHandler{Password: password}
+	return ssh.KeyboardInteractive(handler.Challenge)
+}
+
+var DefaultSSHKeyPaths = []string{
+	"~/.ssh/id_ed25519",
+	"~/.ssh/id_rsa",
+	"~/.ssh/id_ecdsa",
+	"~/.ssh/id_ecdsa_sk",
+	"~/.ssh/id_ed25519_sk",
+	"~/.ssh/id_dsa",
+}
+
+func FindDefaultSSHKey() string {
+	for _, path := range DefaultSSHKeyPaths {
+		expanded := expandPath(path)
+		if _, err := os.Stat(expanded); err == nil {
+			return expanded
+		}
+	}
+	return ""
+}
+
+func Connect(user, host string, port int, password, keyPath string) (*SSHClient, error) {
+	authMethods, err := buildAuthMethods(keyPath, password)
+	if err != nil {
+		return nil, err
+	}
 	return NewSSHClient(user, host, port, authMethods...)
 }
 
-// Exec executes a command on the remote host using an interactive login shell
 func (c *SSHClient) Exec(cmd string) (string, string, int, error) {
 	session, err := c.Client.NewSession()
 	if err != nil {
@@ -233,14 +223,11 @@ func (c *SSHClient) Exec(cmd string) (string, string, int, error) {
 	}
 	defer session.Close()
 
-	// Get terminal info for PTY
-	// Use default term if not available
 	termEnv := os.Getenv("TERM")
 	if termEnv == "" {
 		termEnv = "xterm-256color"
 	}
 
-	// Request PTY for interactive shell
 	termWidth := 80
 	termHeight := 24
 	if err := session.RequestPty(termEnv, termWidth, termHeight, ssh.TerminalModes{
@@ -251,8 +238,6 @@ func (c *SSHClient) Exec(cmd string) (string, string, int, error) {
 		return "", "", 0, fmt.Errorf("failed to request PTY: %w", err)
 	}
 
-	// Execute command using login shell to load user config files (.zprofile, .bash_profile, etc.)
-	// Using -l for login shell, -c to execute command
 	fullCmd := fmt.Sprintf("/bin/zsh -l -c %q", cmd)
 
 	output, err := session.CombinedOutput(fullCmd)
@@ -267,7 +252,6 @@ func (c *SSHClient) Exec(cmd string) (string, string, int, error) {
 	return string(output), "", 0, nil
 }
 
-// Close closes the SSH connection and any underlying jump-host connection
 func (c *SSHClient) Close() error {
 	err := c.Client.Close()
 	if c.jumpClient != nil {
@@ -276,8 +260,6 @@ func (c *SSHClient) Close() error {
 	return err
 }
 
-// ConnectViaJump connects to targetHost:targetPort through a jump/bastion host.
-// The jump host connection is owned by the returned SSHClient and closed with it.
 func ConnectViaJump(
 	jumpUser, jumpHost string, jumpPort int, jumpPassword, jumpKeyPath string,
 	targetUser, targetHost string, targetPort int, targetPassword, targetKeyPath string,
@@ -294,34 +276,11 @@ func ConnectViaJump(
 		return nil, fmt.Errorf("failed to dial %s via jump host: %w", targetAddr, err)
 	}
 
-	var authMethods []ssh.AuthMethod
-	if targetKeyPath != "" {
-		methods, err := NewAuthMethodsFromKeyPath(targetKeyPath)
-		if err != nil {
-			conn.Close()
-			jumpSSH.Close()
-			return nil, err
-		}
-		authMethods = append(authMethods, methods...)
-	}
-	if targetPassword != "" {
-		authMethods = append(authMethods, NewAuthMethodFromPassword(targetPassword))
-		authMethods = append(authMethods, NewAuthMethodFromKeyboardInteractive(targetPassword))
-	}
-	if len(authMethods) == 0 {
-		defaultKey := FindDefaultSSHKey()
-		if defaultKey == "" {
-			conn.Close()
-			jumpSSH.Close()
-			return nil, fmt.Errorf("no authentication method provided for target host (no password, no key, and no default SSH key found at %v)", DefaultSSHKeyPaths)
-		}
-		methods, err := NewAuthMethodsFromKeyPath(defaultKey)
-		if err != nil {
-			conn.Close()
-			jumpSSH.Close()
-			return nil, fmt.Errorf("failed to load default SSH key %s for target host: %w", defaultKey, err)
-		}
-		authMethods = append(authMethods, methods...)
+	authMethods, err := buildAuthMethods(targetKeyPath, targetPassword)
+	if err != nil {
+		conn.Close()
+		jumpSSH.Close()
+		return nil, err
 	}
 
 	hostKeyCallback, err := getHostKeyCallback()
@@ -351,17 +310,14 @@ func ConnectViaJump(
 	}, nil
 }
 
-// LocalForward creates a local port forward (localhost -> remote)
 func (c *SSHClient) LocalForward(localPort, remotePort int) (net.Listener, error) {
 	return c.Client.Listen("tcp", fmt.Sprintf("localhost:%d", localPort))
 }
 
-// SFTPClient wraps SFTP client for file transfers
 type SFTPClient struct {
 	Client *sftp.Client
 }
 
-// NewSFTPClient creates a new SFTP client from SSH client
 func (c *SSHClient) NewSFTPClient() (*SFTPClient, error) {
 	sftpClient, err := sftp.NewClient(c.Client)
 	if err != nil {
@@ -370,7 +326,6 @@ func (c *SSHClient) NewSFTPClient() (*SFTPClient, error) {
 	return &SFTPClient{Client: sftpClient}, nil
 }
 
-// Upload uploads a local file or directory to remote
 func (s *SFTPClient) Upload(localPath, remotePath string) (int64, error) {
 	localInfo, err := os.Stat(localPath)
 	if err != nil {
@@ -378,7 +333,6 @@ func (s *SFTPClient) Upload(localPath, remotePath string) (int64, error) {
 	}
 
 	if !localInfo.IsDir() {
-		// If remote path ends with '/', treat it as a directory and append the filename
 		if strings.HasSuffix(remotePath, "/") {
 			remotePath = remotePath + filepath.Base(localPath)
 		}
@@ -403,7 +357,6 @@ func (s *SFTPClient) Upload(localPath, remotePath string) (int64, error) {
 			return nil
 		}
 
-		// Sync logic
 		remoteInfo, err := s.Client.Stat(targetPath)
 		if err == nil && remoteInfo.Size() == info.Size() && remoteInfo.ModTime().Unix() == info.ModTime().Unix() {
 			return nil
@@ -446,13 +399,11 @@ func (s *SFTPClient) uploadFile(localPath, remotePath string) (int64, error) {
 		return 0, fmt.Errorf("failed to upload file: %w", err)
 	}
 
-	// Set file permissions
 	s.Client.Chmod(remotePath, localInfo.Mode())
 
 	return written, nil
 }
 
-// Download downloads a remote file or directory to local
 func (s *SFTPClient) Download(remotePath, localPath string) (int64, error) {
 	remoteInfo, err := s.Client.Stat(remotePath)
 	if err != nil {
@@ -489,7 +440,6 @@ func (s *SFTPClient) Download(remotePath, localPath string) (int64, error) {
 			continue
 		}
 
-		// Sync logic
 		localInfo, err := os.Stat(targetPath)
 		if err == nil && localInfo.Size() == info.Size() && localInfo.ModTime().Unix() == info.ModTime().Unix() {
 			continue
@@ -525,7 +475,6 @@ func (s *SFTPClient) downloadFile(remotePath, localPath string) (int64, error) {
 		return 0, fmt.Errorf("failed to download file: %w", err)
 	}
 
-	// Get remote file info to set local permissions
 	remoteInfo, err := s.Client.Stat(remotePath)
 	if err == nil {
 		os.Chmod(localPath, remoteInfo.Mode())
@@ -534,160 +483,10 @@ func (s *SFTPClient) downloadFile(remotePath, localPath string) (int64, error) {
 	return written, nil
 }
 
-// List lists files in a remote directory
-func (s *SFTPClient) List(path string) ([]string, error) {
-	entries, err := s.Client.ReadDir(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read directory: %w", err)
-	}
-
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	return names, nil
-}
-
-// Mkdir creates a remote directory
-func (s *SFTPClient) Mkdir(path string) error {
-	return s.Client.Mkdir(path)
-}
-
-// Remove removes a remote file
-func (s *SFTPClient) Remove(path string) error {
-	return s.Client.Remove(path)
-}
-
-// Stat gets remote file info
-func (s *SFTPClient) Stat(path string) (os.FileInfo, error) {
-	return s.Client.Stat(path)
-}
-
-// Close closes the SFTP client
 func (s *SFTPClient) Close() error {
 	return s.Client.Close()
 }
 
-// TransferResult represents the result of a file transfer
-type TransferResult struct {
-	Bytes    int64
-	Duration time.Duration
-}
-
-// TransferWithProgress uploads or downloads a file with progress callback
-func (s *SFTPClient) TransferWithProgress(isUpload bool, src, dst string, progress func(int64)) (*TransferResult, error) {
-	start := time.Now()
-
-	if isUpload {
-		result, err := s.uploadWithProgress(src, dst, progress)
-		if err != nil {
-			return nil, err
-		}
-		return &TransferResult{
-			Bytes:    result,
-			Duration: time.Since(start),
-		}, nil
-	} else {
-		result, err := s.downloadWithProgress(src, dst, progress)
-		if err != nil {
-			return nil, err
-		}
-		return &TransferResult{
-			Bytes:    result,
-			Duration: time.Since(start),
-		}, nil
-	}
-}
-
-func (s *SFTPClient) uploadWithProgress(localPath, remotePath string, progress func(int64)) (int64, error) {
-	localFile, err := os.Open(localPath)
-	if err != nil {
-		return 0, fmt.Errorf("failed to open local file: %w", err)
-	}
-	defer localFile.Close()
-
-	localInfo, err := localFile.Stat()
-	if err != nil {
-		return 0, fmt.Errorf("failed to stat local file: %w", err)
-	}
-
-	remoteFile, err := s.Client.Create(remotePath)
-	if err != nil {
-		return 0, fmt.Errorf("failed to create remote file: %w", err)
-	}
-	defer remoteFile.Close()
-
-	// Create a writer with progress tracking
-	writer := &progressWriter{
-		w:        remoteFile,
-		progress: progress,
-		total:    localInfo.Size(),
-	}
-
-	written, err := io.Copy(writer, localFile)
-	if err != nil {
-		return 0, fmt.Errorf("failed to upload file: %w", err)
-	}
-
-	// Set file permissions
-	s.Client.Chmod(remotePath, localInfo.Mode())
-
-	return written, nil
-}
-
-func (s *SFTPClient) downloadWithProgress(remotePath, localPath string, progress func(int64)) (int64, error) {
-	remoteFile, err := s.Client.Open(remotePath)
-	if err != nil {
-		return 0, fmt.Errorf("failed to open remote file: %w", err)
-	}
-	defer remoteFile.Close()
-
-	remoteInfo, err := s.Client.Stat(remotePath)
-	if err != nil {
-		return 0, fmt.Errorf("failed to stat remote file: %w", err)
-	}
-
-	localFile, err := os.Create(localPath)
-	if err != nil {
-		return 0, fmt.Errorf("failed to create local file: %w", err)
-	}
-	defer localFile.Close()
-
-	// Create a writer with progress tracking
-	writer := &progressWriter{
-		w:        localFile,
-		progress: progress,
-		total:    remoteInfo.Size(),
-	}
-
-	written, err := io.Copy(writer, remoteFile)
-	if err != nil {
-		return 0, fmt.Errorf("failed to download file: %w", err)
-	}
-
-	// Set local file permissions
-	os.Chmod(localPath, remoteInfo.Mode())
-
-	return written, nil
-}
-
-type progressWriter struct {
-	w        io.Writer
-	progress func(int64)
-	total    int64
-	written  int64
-}
-
-func (pw *progressWriter) Write(p []byte) (n int, err error) {
-	n, err = pw.w.Write(p)
-	pw.written += int64(n)
-	if pw.progress != nil {
-		pw.progress(pw.written)
-	}
-	return
-}
-
-// checkPathTraversal ensures that relPath does not escape the destination directory
 func checkPathTraversal(relPath string) error {
 	if !filepath.IsLocal(relPath) {
 		return fmt.Errorf("path traversal detected: %s escapes destination", relPath)
@@ -695,7 +494,6 @@ func checkPathTraversal(relPath string) error {
 	return nil
 }
 
-// ParseIgnoreFile reads an ignore file and returns patterns (gitignore-style).
 func ParseIgnoreFile(fpath string) ([]string, error) {
 	data, err := os.ReadFile(fpath)
 	if err != nil {
@@ -712,7 +510,6 @@ func ParseIgnoreFile(fpath string) ([]string, error) {
 	return patterns, nil
 }
 
-// matchesIgnore reports whether relPath (forward-slash, relative to sync root) matches any ignore pattern.
 func matchesIgnore(relPath string, isDir bool, patterns []string) bool {
 	base := path.Base(relPath)
 	for _, pat := range patterns {
@@ -734,8 +531,119 @@ func matchesIgnore(relPath string, isDir bool, patterns []string) bool {
 	return false
 }
 
-// SyncWithIgnore syncs localPath directory to remotePath, skipping paths that match ignorePatterns.
+type fileCacheEntry struct {
+	Size    int64  `json:"size"`
+	Mtime   int64  `json:"mtime"`
+	MD5Hash string `json:"md5"`
+}
+
+type syncManifest struct {
+	Files map[string]fileCacheEntry `json:"files"`
+}
+
+const manifestName = ".gssh-sync-manifest.json"
+
+func readManifest(localPath string) (*syncManifest, error) {
+	manifestPath := filepath.Join(localPath, manifestName)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, nil
+	}
+	var m syncManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, nil
+	}
+	if m.Files == nil {
+		m.Files = make(map[string]fileCacheEntry)
+	}
+	return &m, nil
+}
+
+func writeManifest(localPath string, m *syncManifest) error {
+	manifestPath := filepath.Join(localPath, manifestName)
+	data, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(manifestPath, data, 0644)
+}
+
+func (s *SFTPClient) readRemoteManifest(remoteDir string) (*syncManifest, error) {
+	manifestPath := filepath.ToSlash(filepath.Join(remoteDir, manifestName))
+	f, err := s.Client.Open(manifestPath)
+	if err != nil {
+		return nil, nil
+	}
+	defer f.Close()
+	var m syncManifest
+	if err := json.NewDecoder(f).Decode(&m); err != nil {
+		return nil, nil
+	}
+	if m.Files == nil {
+		m.Files = make(map[string]fileCacheEntry)
+	}
+	return &m, nil
+}
+
+func (s *SFTPClient) writeRemoteManifest(remoteDir string, m *syncManifest) error {
+	manifestPath := filepath.ToSlash(filepath.Join(remoteDir, manifestName))
+	data, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	f, err := s.Client.Create(manifestPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(data)
+	return err
+}
+
+func fileMD5(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := md5.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func getFileHash(fpath string, info os.FileInfo, cache *syncManifest, relPath string) (string, error) {
+	if entry, ok := cache.Files[relPath]; ok && entry.Size == info.Size() && entry.Mtime == info.ModTime().Unix() {
+		return entry.MD5Hash, nil
+	}
+	hash, err := fileMD5(fpath)
+	if err != nil {
+		return "", err
+	}
+	cache.Files[relPath] = fileCacheEntry{
+		Size:    info.Size(),
+		Mtime:   info.ModTime().Unix(),
+		MD5Hash: hash,
+	}
+	return hash, nil
+}
+
 func (s *SFTPClient) SyncWithIgnore(localPath, remotePath string, ignorePatterns []string) (int64, error) {
+	localCache, _ := readManifest(localPath)
+	if localCache == nil {
+		localCache = &syncManifest{Files: make(map[string]fileCacheEntry)}
+	}
+
+	remoteManifest, _ := s.readRemoteManifest(remotePath)
+	if remoteManifest == nil {
+		remoteManifest = &syncManifest{Files: make(map[string]fileCacheEntry)}
+	}
+
+	newManifest := &syncManifest{Files: make(map[string]fileCacheEntry)}
+
+	s.Client.MkdirAll(remotePath)
+
 	var totalWritten int64
 	err := filepath.Walk(localPath, func(fpath string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -746,37 +654,62 @@ func (s *SFTPClient) SyncWithIgnore(localPath, remotePath string, ignorePatterns
 			return err
 		}
 		if relPath == "." {
-			s.Client.MkdirAll(remotePath)
 			return nil
 		}
 		relSlash := filepath.ToSlash(relPath)
-		if len(ignorePatterns) > 0 && matchesIgnore(relSlash, info.IsDir(), ignorePatterns) {
-			if info.IsDir() {
+
+		if info.IsDir() {
+			if len(ignorePatterns) > 0 && matchesIgnore(relSlash, true, ignorePatterns) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		targetPath := filepath.ToSlash(filepath.Join(remotePath, relPath))
-		if info.IsDir() {
-			s.Client.MkdirAll(targetPath)
+		if len(ignorePatterns) > 0 && matchesIgnore(relSlash, false, ignorePatterns) {
 			return nil
 		}
-		remoteInfo, statErr := s.Client.Stat(targetPath)
-		if statErr == nil && remoteInfo.Size() == info.Size() && remoteInfo.ModTime().Unix() == info.ModTime().Unix() {
+		if filepath.Base(fpath) == manifestName {
 			return nil
+		}
+
+		hash, err := getFileHash(fpath, info, localCache, relSlash)
+		if err != nil {
+			return fmt.Errorf("hash %s: %w", relPath, err)
+		}
+		newManifest.Files[relSlash] = fileCacheEntry{
+			Size:    info.Size(),
+			Mtime:   info.ModTime().Unix(),
+			MD5Hash: hash,
+		}
+
+		if remoteEntry, ok := remoteManifest.Files[relSlash]; ok && remoteEntry.MD5Hash == hash {
+			return nil
+		}
+
+		targetPath := filepath.ToSlash(filepath.Join(remotePath, relPath))
+		if dir := filepath.ToSlash(filepath.Dir(targetPath)); dir != "." {
+			s.Client.MkdirAll(dir)
 		}
 		written, err := s.uploadFile(fpath, targetPath)
 		if err != nil {
-			return err
+			return fmt.Errorf("upload %s: %w", relPath, err)
 		}
 		totalWritten += written
-		s.Client.Chtimes(targetPath, info.ModTime(), info.ModTime())
 		return nil
 	})
-	return totalWritten, err
+	if err != nil {
+		return totalWritten, err
+	}
+
+	if err := writeManifest(localPath, newManifest); err != nil {
+		return totalWritten, fmt.Errorf("write local manifest: %w", err)
+	}
+	if err := s.writeRemoteManifest(remotePath, newManifest); err != nil {
+		return totalWritten, fmt.Errorf("write remote manifest: %w", err)
+	}
+
+	return totalWritten, nil
 }
 
-// expandPath expands ~ to home directory
 func expandPath(path string) string {
 	if len(path) > 0 && path[0] == '~' {
 		homeDir, err := os.UserHomeDir()

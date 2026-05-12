@@ -2,35 +2,30 @@ package protocol
 
 import "encoding/json"
 
-// Session represents an SSH session
 type Session struct {
-	ID       string `json:"id"`
-	Host     string `json:"host"`
-	User     string `json:"user"`
-	Port     int    `json:"port"`
-	Status   string `json:"status"`
-	LastCmd  string `json:"last_cmd,omitempty"`
-	Password string `json:"-"`
-	KeyPath  string `json:"key_path,omitempty"`
-	Alias    string `json:"alias,omitempty"`
+	ID      string `json:"id"`
+	Host    string `json:"host"`
+	User    string `json:"user"`
+	Port    int    `json:"port"`
+	Status  string `json:"status"`
+	LastCmd string `json:"last_cmd,omitempty"`
+	KeyPath string `json:"key_path,omitempty"`
+	Alias   string `json:"alias,omitempty"`
 }
 
-// Forward represents a port forward
 type Forward struct {
 	ID     string `json:"id"`
-	Type   string `json:"type"` // "local" or "remote"
+	Type   string `json:"type"`
 	Local  int    `json:"local"`
 	Remote int    `json:"remote"`
 }
 
-// ExecResult represents command execution result
 type ExecResult struct {
 	Stdout   string `json:"stdout"`
 	Stderr   string `json:"stderr"`
 	ExitCode int    `json:"exit_code"`
 }
 
-// Request represents a JSON-RPC request
 type Request struct {
 	JSONRPC string          `json:"jsonrpc"`
 	Method  string          `json:"method"`
@@ -38,7 +33,6 @@ type Request struct {
 	ID      interface{}     `json:"id"`
 }
 
-// Response represents a JSON-RPC response
 type Response struct {
 	JSONRPC string      `json:"jsonrpc"`
 	Result  interface{} `json:"result,omitempty"`
@@ -46,14 +40,12 @@ type Response struct {
 	ID      interface{} `json:"id"`
 }
 
-// Error represents a JSON-RPC error
 type Error struct {
-	Code    int         `json:"code"`
-	Message string      `json:"message"`
-	Data    interface{} `json:"data,omitempty"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
-// JumpHostConfig describes a bastion/jump host for proxied SSH connections
 type JumpHostConfig struct {
 	User     string `json:"user"`
 	Host     string `json:"host"`
@@ -62,7 +54,6 @@ type JumpHostConfig struct {
 	KeyPath  string `json:"key_path,omitempty"`
 }
 
-// Request params types
 type ConnectParams struct {
 	User     string          `json:"user"`
 	Host     string          `json:"host"`
@@ -73,7 +64,7 @@ type ConnectParams struct {
 	Alias    string          `json:"alias,omitempty"`
 }
 
-type DisconnectParams struct {
+type SessionIDParams struct {
 	SessionID string `json:"session_id"`
 }
 
@@ -84,20 +75,21 @@ type ReconnectParams struct {
 type ExecParams struct {
 	SessionID    string `json:"session_id,omitempty"`
 	Command      string `json:"command"`
-	Timeout      int    `json:"timeout,omitempty"` // 超时时间（秒），0 表示无超时
-	Sudo         bool   `json:"sudo,omitempty"`    // 是否以 sudo 运行
+	Timeout      int    `json:"timeout,omitempty"`
+	Sudo         bool   `json:"sudo,omitempty"`
 	SudoPassword string `json:"sudo_password,omitempty"`
-	SudoUser     string `json:"sudo_user,omitempty"`  // -u 指定用户
-	SudoLogin    bool   `json:"sudo_login,omitempty"` // -i login shell
-	Su           bool   `json:"su,omitempty"`         // 是否以 su 运行
+	SudoUser     string `json:"sudo_user,omitempty"`
+	SudoLogin    bool   `json:"sudo_login,omitempty"`
+	Su           bool   `json:"su,omitempty"`
 	SuPassword   string `json:"su_password,omitempty"`
-	SuUser       string `json:"su_user,omitempty"`  // 切换到指定用户（默认 root）
-	SuLogin      bool   `json:"su_login,omitempty"` // su - login shell
+	SuUser       string `json:"su_user,omitempty"`
+	SuLogin      bool   `json:"su_login,omitempty"`
+	WaitSync     string `json:"wait_sync,omitempty"`
 }
 
 type ForwardParams struct {
 	SessionID string `json:"session_id,omitempty"`
-	Type      string `json:"type"` // "local" or "remote"
+	Type      string `json:"type"`
 	Local     int    `json:"local"`
 	Remote    int    `json:"remote"`
 }
@@ -110,15 +102,13 @@ type UseParams struct {
 	SessionID string `json:"session_id"`
 }
 
-// SCPParams represents SCP transfer parameters
 type SCPParams struct {
 	SessionID string `json:"session_id,omitempty"`
 	Source    string `json:"source"`
 	Dest      string `json:"dest"`
-	IsUpload  bool   `json:"is_upload"` // true = upload (local->remote), false = download (remote->local)
+	IsUpload  bool   `json:"is_upload"`
 }
 
-// SCPResult represents SCP transfer result
 type SCPResult struct {
 	Success  bool   `json:"success"`
 	Message  string `json:"message"`
@@ -126,10 +116,37 @@ type SCPResult struct {
 	Duration int64  `json:"duration_ms"`
 }
 
-// SyncParams represents directory sync parameters
 type SyncParams struct {
 	SessionID      string   `json:"session_id,omitempty"`
 	Source         string   `json:"source"`
 	Dest           string   `json:"dest"`
 	IgnorePatterns []string `json:"ignore_patterns,omitempty"`
+}
+
+type SyncWatchParams struct {
+	SessionID      string   `json:"session_id,omitempty"`
+	Source         string   `json:"source"`
+	Dest           string   `json:"dest"`
+	Name           string   `json:"name,omitempty"`
+	IgnorePatterns []string `json:"ignore_patterns,omitempty"`
+}
+
+type SyncStopParams struct {
+	Name string `json:"name"`
+}
+
+type SyncWatchResult struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Dest   string `json:"dest"`
+	Status string `json:"status"`
+}
+
+type SyncListResult struct {
+	Name      string `json:"name"`
+	Source    string `json:"source"`
+	Dest      string `json:"dest"`
+	Status    string `json:"status"`
+	LastSync  string `json:"last_sync,omitempty"`
+	LastBytes int64  `json:"last_bytes"`
 }

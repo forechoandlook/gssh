@@ -2,7 +2,7 @@
 name: use-gssh
 description: "Manage SSH sessions with gssh CLI for agents"
 allowed-tools: Read, Write, Glob, Grep, Bash
-version: 2.0.0
+version: 3.0.0
 ---
 完全非交互、纯脚本化。所有密码和参数通过命令行或环境变量传递。
 
@@ -45,7 +45,7 @@ GSSH_SU_PASSWORD=mypassword     # su 密码，--su 时自动读取
 ## 执行命令
 
 ```bash
-gssh exec "ls -la" # 多行可能出现解析问题，建议用单行或脚本文件
+gssh exec "ls -la"
 gssh exec -s prod "pwd"           # 指定会话别名
 gssh exec -t 10 "sleep 5"        # 超时（秒）
 gssh exec "nohup app > /dev/null 2>&1 &"  # 后台运行
@@ -59,27 +59,37 @@ gssh exec --sudo --sudo-login "whoami"   # login shell
 gssh exec --su "whoami"
 gssh exec --su --su-user "www-data" "whoami"
 gssh exec --su --su-login "whoami"       # su - login shell
+
+# 等待 sync 完成后执行
+gssh exec --wait-sync myapp "bash deploy.sh"
 ```
 
-## 文件上传与执行
+## 文件同步
 
 ```bash
-# 上传并执行
-gssh run deploy.sh --exec "./deploy.sh"
-gssh run code.tar.gz go.mod -d /app --exec "tar xzf code.tar.gz && go test ./..."
-gssh run pkg.tar.gz -d /opt --exec "tar xzf pkg.tar.gz && ./install.sh" --cleanup
+# 单次同步（增量，MD5 比对）
+gssh sync ./local_dir /remote/path/
+gssh sync ./local_dir /remote/path/ --ignore .gsshignore   # 带忽略规则
+
+# 注册后台同步（监听本地变动，自动触发）
+gssh sync ./src /var/www/app --name myapp
+
+# 查看同步状态
+gssh sync --list
+
+# 停止同步
+gssh sync --stop myapp
 ```
 
-## 文件传输
+Sync 工作机制：
+- 首次同步：计算所有文件 MD5，上传全部，保存 manifest
+- 后续同步：对比本地缓存（size+mtime 命中则不读文件），只上传 MD5 变化的文件
+- manifest 文件：`.gssh-sync-manifest.json`，本地和远程各存一份
 
 ```bash
 # 单文件上传/下载
 gssh scp -put local.txt /remote/path/
 gssh scp -get /remote/file.txt ./
-
-# 目录同步（增量，size+mtime 比对）
-gssh sync ./local_dir /remote/path/
-gssh sync ./local_dir /remote/path/ --ignore .gsshignore   # 带忽略规则
 ```
 
 `.gsshignore` 语法（gitignore 子集）：
@@ -97,8 +107,8 @@ source 目录下存在 `.gsshignore` 时自动加载，也可用 `--ignore <file
 ```bash
 gssh forward -l 8080 -r 80        # 本地转发
 gssh forward -R -l 9000 -r 3000   # 远程转发
-gssh forwards                      # 列出
-gssh forward-close <id>            # 关闭
+gssh forward --list               # 列出
+gssh forward --close <id>         # 关闭
 ```
 
 ## 会话管理
@@ -117,11 +127,9 @@ gssh reconnect -s <id>
 # deploy.yaml
 name: deploy
 steps:
-  - name: Upload
-    exec: "run code.tar.gz -d /app --exec 'tar xzf code.tar.gz'"
-    timeout: 60
   - name: Build
     exec: "cd /app && go build"
+    timeout: 60
   - name: Restart
     exec: "systemctl restart myapp"
 ```

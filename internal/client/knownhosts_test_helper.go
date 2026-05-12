@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// overrideHomeDir overrides the HOME environment variable for tests
 func overrideHomeDir(t *testing.T) string {
 	tempDir := t.TempDir()
 

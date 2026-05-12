@@ -232,44 +232,6 @@ func TestUploadFileFail(t *testing.T) {
     }
 }
 
-func TestUploadProgressFail(t *testing.T) {
-    s := &SFTPClient{
-        Client: nil,
-    }
-    _, err := s.uploadWithProgress("/non/existent/file", "/tmp/remote_dest", func(int64) {})
-    if err == nil {
-        t.Errorf("expected error, got nil")
-    }
-}
-
-type dummyWriter struct {
-    written int
-}
-
-func (dw *dummyWriter) Write(p []byte) (n int, err error) {
-    dw.written += len(p)
-    return len(p), nil
-}
-
-func TestProgressWriter(t *testing.T) {
-    dw := &dummyWriter{}
-    pw := &progressWriter{
-        w: dw,
-        progress: func(n int64) {},
-        total: 100,
-    }
-    n, err := pw.Write([]byte("hello"))
-    if err != nil {
-        t.Errorf("unexpected error: %v", err)
-    }
-    if n != 5 {
-        t.Errorf("expected 5 bytes, got %d", n)
-    }
-    if pw.written != 5 {
-        t.Errorf("expected 5 bytes written, got %d", pw.written)
-    }
-}
-
 func TestExecEnvTerm(t *testing.T) {
 	overrideHomeDir(t)
     host, port, cleanup := startDummySSHServer(t)

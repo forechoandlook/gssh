@@ -271,6 +271,11 @@ func (f *Forwarder) Close() {
 	f.lifecycleMu.Lock()
 	defer f.lifecycleMu.Unlock()
 
+	f.closeLocked()
+}
+
+// closeLocked closes all connections and listeners. Caller must hold lifecycleMu.
+func (f *Forwarder) closeLocked() {
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
@@ -291,33 +296,16 @@ func (f *Forwarder) Close() {
 }
 
 // Restart restarts the forwarder with a new SSH client.
-// It stops any running goroutines before starting fresh to avoid
-// two goroutines serving the same listener simultaneously.
 func (f *Forwarder) Restart(sshClient *ssh.Client) {
 	f.lifecycleMu.Lock()
 	defer f.lifecycleMu.Unlock()
 
-	// Stop existing goroutines the same way Close() does, but without
-	// the early-return guard so we can restart afterwards.
-	f.mu.Lock()
-	if !f.closed {
-		f.closed = true
-		if f.listener != nil {
-			f.listener.Close()
-		}
-		for conn := range f.conns {
-			conn.Close()
-		}
-	}
-	f.conns = make(map[net.Conn]bool)
-	f.mu.Unlock()
+	f.closeLocked()
 
-	f.wg.Wait() // wait for the old goroutine(s) to exit
-
-	// Reset state and start fresh.
 	f.mu.Lock()
 	f.sshClient = sshClient
 	f.closed = false
+	f.conns = make(map[net.Conn]bool)
 	f.listener = nil
 
 	if f.Type == "local" {
@@ -329,10 +317,8 @@ func (f *Forwarder) Restart(sshClient *ssh.Client) {
 			log.Printf("[portforward] Failed to recreate listener on %s: %v", addr, err)
 		}
 	}
-	// For "remote": listener will be re-initialized inside startRemoteForward.
 	f.mu.Unlock()
 
-	// Avoid deadlocking on lifecycleMu since we already hold it
 	if f.Type == "local" {
 		f.startLocalForward()
 	} else if f.Type == "remote" {

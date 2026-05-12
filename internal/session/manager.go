@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -12,22 +13,38 @@ import (
 	"gssh/internal/portforward"
 	"gssh/internal/protocol"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 )
 
 const idleTimeout = 10 * time.Minute
 
-// Manager manages SSH sessions
-type Manager struct {
-	sessions  map[string]*ManagedSession
-	defaultID string
-	mu        sync.RWMutex
-	forwards  map[string]*portforward.Forwarder
-	forwardMu sync.RWMutex
+type SyncWatch struct {
+	Name           string
+	Source         string
+	Dest           string
+	IgnorePatterns []string
+	SessionID      string
+	Status         string
+	LastSync       time.Time
+	LastBytes      int64
+	LastErr        error
+	done           chan struct{}
+	idleCh         chan struct{}
+	mu             sync.Mutex
 }
 
-// ManagedSession wraps a session with additional state
+type Manager struct {
+	sessions    map[string]*ManagedSession
+	defaultID   string
+	mu          sync.RWMutex
+	forwards    map[string]*portforward.Forwarder
+	forwardMu   sync.RWMutex
+	syncWatches map[string]*SyncWatch
+	syncMu      sync.RWMutex
+}
+
 type ManagedSession struct {
 	ID           string
 	Host         string
@@ -45,63 +62,31 @@ type ManagedSession struct {
 	mu           sync.RWMutex
 }
 
-// NewManager creates a new session manager
 func NewManager() *Manager {
 	return &Manager{
-		sessions: make(map[string]*ManagedSession),
-		forwards: make(map[string]*portforward.Forwarder),
+		sessions:    make(map[string]*ManagedSession),
+		forwards:    make(map[string]*portforward.Forwarder),
+		syncWatches: make(map[string]*SyncWatch),
 	}
 }
 
-// needsShell returns true if the command needs to be executed through a shell
 func needsShell(cmd string) bool {
-	// Check for heredoc
-	if strings.Contains(cmd, "<<") {
+	if strings.Contains(cmd, "<<") ||
+		strings.Contains(cmd, "\n") ||
+		strings.Contains(cmd, " | ") ||
+		strings.ContainsAny(cmd, "><") ||
+		strings.Contains(cmd, " && ") ||
+		strings.Contains(cmd, " || ") ||
+		strings.Contains(cmd, "$(") ||
+		strings.Contains(cmd, "`") ||
+		strings.Contains(cmd, "${") ||
+		(strings.Contains(cmd, "$") && !strings.Contains(cmd, "$$")) ||
+		strings.HasSuffix(strings.TrimSpace(cmd), "&") {
 		return true
 	}
-
-	// Check for newlines (multi-line commands)
-	if strings.Contains(cmd, "\n") {
-		return true
-	}
-
-	// Check for pipe
-	if strings.Contains(cmd, " | ") {
-		return true
-	}
-
-	// Check for redirection
-	if strings.ContainsAny(cmd, "><") {
-		if strings.Contains(cmd, ">") || strings.Contains(cmd, "<") {
-			return true
-		}
-	}
-
-	// Check for logical operators
-	if strings.Contains(cmd, " && ") || strings.Contains(cmd, " || ") {
-		return true
-	}
-
-	// Check for background execution
-	if strings.HasSuffix(strings.TrimSpace(cmd), "&") {
-		return true
-	}
-
-	// Check for command substitution
-	if strings.Contains(cmd, "$(") || strings.Contains(cmd, "`") {
-		return true
-	}
-
-	// Check for environment variables (but not $$ which is PID)
-	if strings.Contains(cmd, "${") || (strings.Contains(cmd, "$") && !strings.Contains(cmd, "$$")) {
-		return true
-	}
-
 	return false
 }
 
-// connectSession dials SSH for a managed session, respecting optional jump host config.
-// Reads session fields under the read lock to avoid races with concurrent ConnectWithJump calls.
 func connectSession(ms *ManagedSession) (*client.SSHClient, error) {
 	ms.mu.RLock()
 	user, host, port, password, keyPath := ms.User, ms.Host, ms.Port, ms.Password, ms.KeyPath
@@ -117,16 +102,13 @@ func connectSession(ms *ManagedSession) (*client.SSHClient, error) {
 	return client.Connect(user, host, port, password, keyPath)
 }
 
-// Connect creates a new SSH session
 func (m *Manager) Connect(user, host string, port int, password, keyPath string) (*protocol.Session, error) {
 	return m.ConnectWithJump(user, host, port, password, keyPath, nil, "")
 }
 
-// ConnectWithJump creates a new SSH session, optionally routing through a jump host.
 func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath string, jumpHost *protocol.JumpHostConfig, alias string) (*protocol.Session, error) {
 	m.mu.Lock()
 
-	// Check if session already exists
 	for _, s := range m.sessions {
 		if s.Host == host && s.User == user && s.Port == port {
 			s.mu.RLock()
@@ -139,18 +121,14 @@ func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath
 				return toProtocolSession(s), nil
 			}
 
-			// Mark as connecting to prevent concurrent connect attempts
 			s.mu.Lock()
 			s.Status = "connecting"
 			s.JumpHost = jumpHost
 			s.mu.Unlock()
 
-			// Switch default session
 			m.defaultID = s.ID
-
 			m.mu.Unlock()
 
-			// Perform network connect outside of Manager lock
 			sshClient, err := connectSession(s)
 			if err != nil {
 				s.mu.Lock()
@@ -160,7 +138,6 @@ func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath
 			}
 
 			s.mu.Lock()
-			// Check if a disconnect was requested while we were connecting
 			if s.Status != "connecting" {
 				s.mu.Unlock()
 				sshClient.Close()
@@ -175,7 +152,6 @@ func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath
 		}
 	}
 
-	// Create new session placeholder
 	id := uuid.New().String()[:8]
 	ms := &ManagedSession{
 		ID:       id,
@@ -191,17 +167,13 @@ func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath
 	}
 
 	m.sessions[id] = ms
-
-	// Set as default if first session
 	if m.defaultID == "" {
 		m.defaultID = id
 	}
 	m.mu.Unlock()
 
-	// Perform network connect outside of Manager lock
 	sshClient, err := connectSession(ms)
 	if err != nil {
-		// Clean up the placeholder since initialization failed completely
 		m.mu.Lock()
 		delete(m.sessions, id)
 		if m.defaultID == id {
@@ -212,7 +184,6 @@ func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath
 	}
 
 	ms.mu.Lock()
-	// Check if a disconnect was requested while we were connecting
 	if ms.Status != "connecting" {
 		ms.mu.Unlock()
 		sshClient.Close()
@@ -223,28 +194,21 @@ func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath
 	ms.lastActivity = time.Now()
 	ms.mu.Unlock()
 
-	// Start reconnect monitor
 	go m.monitorReconnect(ms)
 
 	return toProtocolSession(ms), nil
 }
 
-// Disconnect closes a session
 func (m *Manager) Disconnect(sessionID string) error {
 	m.mu.Lock()
-
-	// Use default session if not specified
 	if sessionID == "" {
 		sessionID = m.defaultID
 	}
-
 	ms, ok := m.sessions[sessionID]
 	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("session not found")
 	}
-
-	// Clear default ID when disconnecting
 	if m.defaultID == sessionID {
 		m.defaultID = ""
 	}
@@ -258,21 +222,16 @@ func (m *Manager) Disconnect(sessionID string) error {
 	if sshClient != nil {
 		sshClient.Close()
 	}
-
 	return nil
 }
 
-// Reconnect reconnects a session
 func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	m.mu.Lock()
-	// Use default session if not specified
 	if sessionID == "" {
 		sessionID = m.defaultID
 	}
-
 	ms, ok := m.sessions[sessionID]
 	m.mu.Unlock()
-
 	if !ok {
 		return nil, fmt.Errorf("session not found")
 	}
@@ -286,12 +245,10 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	ms.Status = "reconnecting"
 	ms.mu.Unlock()
 
-	// Close existing connection
 	if existingClient != nil {
 		existingClient.Close()
 	}
 
-	// Create new connection
 	sshClient, err := connectSession(ms)
 	if err != nil {
 		ms.mu.Lock()
@@ -301,7 +258,6 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	}
 
 	ms.mu.Lock()
-	// Check if a disconnect was requested while we were reconnecting
 	if ms.Status != "reconnecting" {
 		ms.mu.Unlock()
 		sshClient.Close()
@@ -312,21 +268,18 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	ms.lastActivity = time.Now()
 	ms.mu.Unlock()
 
-	// Restore default ID if it was cleared
 	m.mu.Lock()
 	if m.defaultID == "" {
 		m.defaultID = sessionID
 	}
 	m.mu.Unlock()
 
-	// Restore forwards
 	m.restoreForwards(ms)
-
 	return toProtocolSession(ms), nil
 }
 
-// Exec executes a command on a session
-func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPassword string, sudoUser string, sudoLogin bool, su bool, suPassword string, suUser string, suLogin bool) (*protocol.ExecResult, error) {
+// getSessionClient returns the SSH client for a session.
+func (m *Manager) getSessionClient(sessionID string) (*ManagedSession, *ssh.Client, error) {
 	m.mu.RLock()
 	var ms *ManagedSession
 	if sessionID != "" {
@@ -337,19 +290,30 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 	m.mu.RUnlock()
 
 	if ms == nil {
-		return nil, fmt.Errorf("session not found")
+		return nil, nil, fmt.Errorf("session not found")
+	}
+
+	ms.mu.RLock()
+	sshClient := ms.SSHClient
+	ms.mu.RUnlock()
+
+	if sshClient == nil {
+		return nil, nil, fmt.Errorf("session not connected")
+	}
+	return ms, sshClient.Client, nil
+}
+
+func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPassword string, sudoUser string, sudoLogin bool, su bool, suPassword string, suUser string, suLogin bool) (*protocol.ExecResult, error) {
+	ms, sshConn, err := m.getSessionClient(sessionID)
+	if err != nil {
+		return nil, err
 	}
 
 	ms.mu.Lock()
 	ms.lastActivity = time.Now()
-	sshClient := ms.SSHClient
 	ms.mu.Unlock()
 
-	if sshClient == nil {
-		return nil, fmt.Errorf("session not connected")
-	}
-
-	session, err := sshClient.Client.NewSession()
+	session, err := sshConn.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
@@ -360,127 +324,44 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 		fullCmd = fmt.Sprintf("/bin/sh -c %q", command)
 	}
 
-	if sudo {
-		return m.execSudo(session, fullCmd, sudoPassword, sudoUser, sudoLogin, timeout)
-	}
-
-	if su {
-		return m.execSu(session, fullCmd, suPassword, suUser, suLogin, timeout)
-	}
-
-	return m.execNormal(session, fullCmd, timeout, command, ms)
-}
-
-// execSudo runs a command with sudo, using temp file for password
-// getSudoCmd returns the sudo base command with options
-func getSudoCmd(sudoUser string, sudoLogin bool) string {
-	if sudoLogin {
-		return "sudo -i"
-	}
-	if sudoUser != "" {
-		return fmt.Sprintf("sudo -u %s", sudoUser)
-	}
-	return "sudo"
-}
-
-// execSudo runs a command with sudo
-func (m *Manager) execSudo(session *ssh.Session, command, password, sudoUser string, sudoLogin bool, timeout int) (*protocol.ExecResult, error) {
-	// command is already shell-wrapped by Exec() if needed; don't wrap again.
-	sudoBase := getSudoCmd(sudoUser, sudoLogin)
-
-	type result struct {
-		stdoutBuf []byte
-		stderrBuf []byte
-		exitErr   error
-	}
-	done := make(chan result, 1)
-
-	go func() {
-		// Set up pipes BEFORE Start
-		stdout, err := session.StdoutPipe()
-		if err != nil {
-			done <- result{nil, nil, err}
-			return
+	var cmdToRun string
+	switch {
+	case sudo:
+		sudoBase := "sudo"
+		if sudoLogin {
+			sudoBase = "sudo -i"
+		} else if sudoUser != "" {
+			sudoBase = fmt.Sprintf("sudo -u %s", sudoUser)
 		}
-		stderr, err := session.StderrPipe()
-		if err != nil {
-			done <- result{nil, nil, err}
-			return
-		}
-
-		// Build final command: shell pipe for password or direct sudo
-		var cmdToRun string
-		if password != "" {
-			// Use shell pipe: echo password | sudo -S cmd
-			cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo '%s' | %s -S %s", password, sudoBase, command))
+		if sudoPassword != "" {
+			cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo '%s' | %s -S %s", sudoPassword, sudoBase, fullCmd))
 		} else {
-			cmdToRun = fmt.Sprintf("%s %s", sudoBase, command)
+			cmdToRun = fmt.Sprintf("%s %s", sudoBase, fullCmd)
 		}
-
-		if err := session.Start(cmdToRun); err != nil {
-			done <- result{nil, nil, err}
-			return
+	case su:
+		user := suUser
+		if user == "" {
+			user = "root"
 		}
-
-		stdoutBuf, _ := io.ReadAll(stdout)
-		stderrBuf, _ := io.ReadAll(stderr)
-		err = session.Wait()
-		done <- result{stdoutBuf, stderrBuf, err}
-	}()
-
-	var res result
-	if timeout > 0 {
-		timer := time.NewTimer(time.Duration(timeout) * time.Second)
-		select {
-		case res = <-done:
-			timer.Stop()
-		case <-timer.C:
-			// Signal the remote process then close the channel so io.ReadAll unblocks.
-			session.Signal(ssh.SIGKILL)
-			session.Close()
-			<-done // wait for goroutine to finish
-			return &protocol.ExecResult{Stdout: "", Stderr: "", ExitCode: -1}, fmt.Errorf("command timed out")
+		var suBase string
+		if suLogin {
+			suBase = fmt.Sprintf("su - %s", user)
+		} else {
+			suBase = fmt.Sprintf("su %s", user)
 		}
-	} else {
-		res = <-done
+		if suPassword != "" {
+			cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo '%s' | %s -c %q", suPassword, suBase, fullCmd))
+		} else {
+			cmdToRun = fmt.Sprintf("%s -c %q", suBase, fullCmd)
+		}
+	default:
+		cmdToRun = fullCmd
 	}
 
-	if res.exitErr != nil {
-		if exitErr, ok := res.exitErr.(*ssh.ExitError); ok {
-			return &protocol.ExecResult{
-				Stdout:   string(res.stdoutBuf),
-				Stderr:   string(res.stderrBuf),
-				ExitCode: exitErr.ExitStatus(),
-			}, nil
-		}
-		return &protocol.ExecResult{
-			Stdout:   string(res.stdoutBuf),
-			Stderr:   string(res.stderrBuf),
-			ExitCode: 0,
-		}, nil
-	}
-
-	return &protocol.ExecResult{
-		Stdout:   string(res.stdoutBuf),
-		Stderr:   string(res.stderrBuf),
-		ExitCode: 0,
-	}, nil
+	return m.execSession(session, cmdToRun, timeout, command, ms)
 }
 
-// execSu runs a command with su
-func (m *Manager) execSu(session *ssh.Session, command, password, suUser string, suLogin bool, timeout int) (*protocol.ExecResult, error) {
-	user := suUser
-	if user == "" {
-		user = "root"
-	}
-
-	var suBase string
-	if suLogin {
-		suBase = fmt.Sprintf("su - %s", user)
-	} else {
-		suBase = fmt.Sprintf("su %s", user)
-	}
-
+func (m *Manager) execSession(session *ssh.Session, cmdToRun string, timeout int, originalCommand string, ms *ManagedSession) (*protocol.ExecResult, error) {
 	type result struct {
 		stdoutBuf []byte
 		stderrBuf []byte
@@ -498,15 +379,6 @@ func (m *Manager) execSu(session *ssh.Session, command, password, suUser string,
 		if err != nil {
 			done <- result{nil, nil, err}
 			return
-		}
-
-		var cmdToRun string
-		if password != "" {
-			// su reads password from stdin when not on a tty
-			inner := fmt.Sprintf("echo '%s' | %s -c %q", password, suBase, command)
-			cmdToRun = fmt.Sprintf("/bin/sh -c %q", inner)
-		} else {
-			cmdToRun = fmt.Sprintf("%s -c %q", suBase, command)
 		}
 
 		if err := session.Start(cmdToRun); err != nil {
@@ -530,10 +402,21 @@ func (m *Manager) execSu(session *ssh.Session, command, password, suUser string,
 			session.Signal(ssh.SIGKILL)
 			session.Close()
 			<-done
+			if ms != nil {
+				ms.mu.Lock()
+				ms.LastCmd = originalCommand
+				ms.mu.Unlock()
+			}
 			return &protocol.ExecResult{Stdout: "", Stderr: "", ExitCode: -1}, fmt.Errorf("command timed out")
 		}
 	} else {
 		res = <-done
+	}
+
+	if ms != nil {
+		ms.mu.Lock()
+		ms.LastCmd = originalCommand
+		ms.mu.Unlock()
 	}
 
 	if res.exitErr != nil {
@@ -558,87 +441,6 @@ func (m *Manager) execSu(session *ssh.Session, command, password, suUser string,
 	}, nil
 }
 
-// execNormal runs a command without sudo
-func (m *Manager) execNormal(session *ssh.Session, fullCmd string, timeout int, originalCommand string, ms *ManagedSession) (*protocol.ExecResult, error) {
-	type result struct {
-		stdoutBuf []byte
-		stderrBuf []byte
-		exitErr   error
-	}
-	done := make(chan result, 1)
-
-	go func() {
-		// Set up pipes BEFORE Start
-		stdout, err := session.StdoutPipe()
-		if err != nil {
-			done <- result{nil, nil, err}
-			return
-		}
-		stderr, err := session.StderrPipe()
-		if err != nil {
-			done <- result{nil, nil, err}
-			return
-		}
-
-		err = session.Start(fullCmd)
-		if err != nil {
-			done <- result{nil, nil, err}
-			return
-		}
-
-		stdoutBuf, _ := io.ReadAll(stdout)
-		stderrBuf, _ := io.ReadAll(stderr)
-		err = session.Wait()
-		done <- result{stdoutBuf, stderrBuf, err}
-	}()
-
-	var res result
-	if timeout > 0 {
-		timer := time.NewTimer(time.Duration(timeout) * time.Second)
-		select {
-		case res = <-done:
-			timer.Stop()
-		case <-timer.C:
-			// Signal the remote process then close the channel so io.ReadAll unblocks.
-			session.Signal(ssh.SIGKILL)
-			session.Close()
-			<-done // wait for goroutine to finish
-			ms.mu.Lock()
-			ms.LastCmd = originalCommand
-			ms.mu.Unlock()
-			return &protocol.ExecResult{Stdout: "", Stderr: "", ExitCode: -1}, fmt.Errorf("command timed out")
-		}
-	} else {
-		res = <-done
-	}
-
-	ms.mu.Lock()
-	ms.LastCmd = originalCommand
-	ms.mu.Unlock()
-
-	if res.exitErr != nil {
-		if exitErr, ok := res.exitErr.(*ssh.ExitError); ok {
-			return &protocol.ExecResult{
-				Stdout:   string(res.stdoutBuf),
-				Stderr:   string(res.stderrBuf),
-				ExitCode: exitErr.ExitStatus(),
-			}, nil
-		}
-		return &protocol.ExecResult{
-			Stdout:   string(res.stdoutBuf),
-			Stderr:   string(res.stderrBuf),
-			ExitCode: 0,
-		}, nil
-	}
-
-	return &protocol.ExecResult{
-		Stdout:   string(res.stdoutBuf),
-		Stderr:   string(res.stderrBuf),
-		ExitCode: 0,
-	}, nil
-}
-
-// List returns all sessions
 func (m *Manager) List() []*protocol.Session {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -650,7 +452,6 @@ func (m *Manager) List() []*protocol.Session {
 	return result
 }
 
-// Use sets the default session
 func (m *Manager) Use(sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -663,37 +464,19 @@ func (m *Manager) Use(sessionID string) error {
 	return nil
 }
 
-// GetDefaultID returns the default session ID
 func (m *Manager) GetDefaultID() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.defaultID
 }
 
-// AddForward adds a port forward
 func (m *Manager) AddForward(sessionID, forwardType string, localPort, remotePort int) (*protocol.Forward, error) {
-	m.mu.RLock()
-	var ms *ManagedSession
-	if sessionID != "" {
-		ms = m.sessions[sessionID]
-	} else if m.defaultID != "" {
-		ms = m.sessions[m.defaultID]
-	}
-	m.mu.RUnlock()
-
-	if ms == nil {
-		return nil, fmt.Errorf("session not found")
+	_, sshClient, err := m.getSessionClient(sessionID)
+	if err != nil {
+		return nil, err
 	}
 
-	ms.mu.RLock()
-	sshClient := ms.SSHClient
-	ms.mu.RUnlock()
-
-	if sshClient == nil {
-		return nil, fmt.Errorf("session not connected")
-	}
-
-	forwarder, err := portforward.NewForwarder(sshClient.Client, forwardType, localPort, remotePort)
+	forwarder, err := portforward.NewForwarder(sshClient, forwardType, localPort, remotePort)
 	if err != nil {
 		return nil, err
 	}
@@ -704,9 +487,19 @@ func (m *Manager) AddForward(sessionID, forwardType string, localPort, remotePor
 	m.forwardMu.Lock()
 	m.forwards[id] = forwarder
 
-	ms.mu.Lock()
-	ms.Forwards[id] = forwarder
-	ms.mu.Unlock()
+	m.mu.RLock()
+	var ms *ManagedSession
+	if sessionID != "" {
+		ms = m.sessions[sessionID]
+	} else if m.defaultID != "" {
+		ms = m.sessions[m.defaultID]
+	}
+	if ms != nil {
+		ms.mu.Lock()
+		ms.Forwards[id] = forwarder
+		ms.mu.Unlock()
+	}
+	m.mu.RUnlock()
 	m.forwardMu.Unlock()
 
 	go forwarder.Start()
@@ -719,7 +512,6 @@ func (m *Manager) AddForward(sessionID, forwardType string, localPort, remotePor
 	}, nil
 }
 
-// ListForwards lists all forwards
 func (m *Manager) ListForwards() []*protocol.Forward {
 	m.forwardMu.RLock()
 	defer m.forwardMu.RUnlock()
@@ -736,16 +528,13 @@ func (m *Manager) ListForwards() []*protocol.Forward {
 	return result
 }
 
-// CloseForward closes a forward
 func (m *Manager) CloseForward(forwardID string) error {
 	m.forwardMu.Lock()
-
 	forwarder, ok := m.forwards[forwardID]
 	if !ok {
 		m.forwardMu.Unlock()
 		return fmt.Errorf("forward not found")
 	}
-
 	forwarder.Close()
 	delete(m.forwards, forwardID)
 	m.forwardMu.Unlock()
@@ -766,47 +555,39 @@ func (m *Manager) CloseForward(forwardID string) error {
 	return nil
 }
 
-// SCP uploads or downloads files via SFTP
-func (m *Manager) SCP(sessionID, source, dest string, isUpload bool) (*protocol.SCPResult, error) {
-	m.mu.RLock()
-	var ms *ManagedSession
-	if sessionID != "" {
-		ms = m.sessions[sessionID]
-	} else if m.defaultID != "" {
-		ms = m.sessions[m.defaultID]
+func (m *Manager) doSFTP(sessionID string) (*ManagedSession, *client.SFTPClient, error) {
+	ms, sshConn, err := m.getSessionClient(sessionID)
+	if err != nil {
+		return nil, nil, err
 	}
-	m.mu.RUnlock()
 
-	if ms == nil {
-		return nil, fmt.Errorf("session not found")
+	sshClient := &client.SSHClient{Client: sshConn}
+	sftpClient, err := sshClient.NewSFTPClient()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create SFTP client: %w", err)
 	}
 
 	ms.mu.Lock()
 	ms.lastActivity = time.Now()
-	sshClient := ms.SSHClient
 	ms.mu.Unlock()
 
-	if sshClient == nil {
-		return nil, fmt.Errorf("session not connected")
-	}
+	return ms, sftpClient, nil
+}
 
-	// Create SFTP client
-	sftpClient, err := sshClient.NewSFTPClient()
+func (m *Manager) SCP(sessionID, source, dest string, isUpload bool) (*protocol.SCPResult, error) {
+	_, sftpClient, err := m.doSFTP(sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create SFTP client: %w", err)
+		return nil, err
 	}
 	defer sftpClient.Close()
 
 	start := time.Now()
-
 	var bytes int64
 	var transferErr error
 
 	if isUpload {
-		// Upload: source is local, dest is remote
 		bytes, transferErr = sftpClient.Upload(source, dest)
 	} else {
-		// Download: source is remote, dest is local
 		bytes, transferErr = sftpClient.Download(source, dest)
 	}
 
@@ -829,33 +610,10 @@ func (m *Manager) SCP(sessionID, source, dest string, isUpload bool) (*protocol.
 	}, nil
 }
 
-// Sync syncs a local directory to a remote directory, skipping files matching ignorePatterns.
 func (m *Manager) Sync(sessionID, source, dest string, ignorePatterns []string) (*protocol.SCPResult, error) {
-	m.mu.RLock()
-	var ms *ManagedSession
-	if sessionID != "" {
-		ms = m.sessions[sessionID]
-	} else if m.defaultID != "" {
-		ms = m.sessions[m.defaultID]
-	}
-	m.mu.RUnlock()
-
-	if ms == nil {
-		return nil, fmt.Errorf("session not found")
-	}
-
-	ms.mu.Lock()
-	ms.lastActivity = time.Now()
-	sshClient := ms.SSHClient
-	ms.mu.Unlock()
-
-	if sshClient == nil {
-		return nil, fmt.Errorf("session not connected")
-	}
-
-	sftpClient, err := sshClient.NewSFTPClient()
+	_, sftpClient, err := m.doSFTP(sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create SFTP client: %w", err)
+		return nil, err
 	}
 	defer sftpClient.Close()
 
@@ -880,7 +638,204 @@ func (m *Manager) Sync(sessionID, source, dest string, ignorePatterns []string) 
 	}, nil
 }
 
-// monitorReconnect monitors connection, auto-reconnects, and releases idle sessions
+func (m *Manager) SyncWatch(sessionID, source, dest, name string, ignorePatterns []string) (*protocol.SyncWatchResult, error) {
+	absSource, err := filepath.Abs(source)
+	if err != nil {
+		return nil, fmt.Errorf("invalid source path: %w", err)
+	}
+
+	if name == "" {
+		m.syncMu.Lock()
+		name = fmt.Sprintf("sync_%d", len(m.syncWatches)+1)
+		m.syncMu.Unlock()
+	}
+
+	m.syncMu.Lock()
+	if existing, ok := m.syncWatches[name]; ok {
+		existing.mu.Lock()
+		status := existing.Status
+		existing.mu.Unlock()
+		if status != "stopped" {
+			m.syncMu.Unlock()
+			return &protocol.SyncWatchResult{Name: name, Source: absSource, Dest: dest, Status: status}, fmt.Errorf("sync watch %q already active", name)
+		}
+		delete(m.syncWatches, name)
+	}
+
+	w := &SyncWatch{
+		Name:           name,
+		Source:         absSource,
+		Dest:           dest,
+		IgnorePatterns: ignorePatterns,
+		SessionID:      sessionID,
+		Status:         "watching",
+		done:           make(chan struct{}),
+		idleCh:         make(chan struct{}, 1),
+	}
+	m.syncWatches[name] = w
+	m.syncMu.Unlock()
+
+	go m.watchLoop(w)
+	return &protocol.SyncWatchResult{Name: name, Source: absSource, Dest: dest, Status: "watching"}, nil
+}
+
+func (m *Manager) watchLoop(w *SyncWatch) {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		w.mu.Lock()
+		w.Status = "stopped"
+		w.LastErr = err
+		w.mu.Unlock()
+		return
+	}
+	defer watcher.Close()
+
+	if err := watcher.Add(w.Source); err != nil {
+		w.mu.Lock()
+		w.Status = "stopped"
+		w.LastErr = err
+		w.mu.Unlock()
+		return
+	}
+
+	var debounceTimer *time.Timer
+	debounceCh := make(chan struct{}, 1)
+
+	for {
+		select {
+		case <-w.done:
+			return
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return
+			}
+			if event.Name == "" {
+				continue
+			}
+			base := filepath.Base(event.Name)
+			if base == ".gssh-sync-local-manifest.json" || base == ".gsshignore" {
+				continue
+			}
+			if debounceTimer != nil {
+				debounceTimer.Stop()
+			}
+			debounceTimer = time.AfterFunc(500*time.Millisecond, func() {
+				select {
+				case debounceCh <- struct{}{}:
+				default:
+				}
+			})
+		case <-debounceCh:
+			m.runSync(w)
+		case <-watcher.Errors:
+		}
+	}
+}
+
+func (m *Manager) runSync(w *SyncWatch) {
+	w.mu.Lock()
+	w.Status = "syncing"
+	w.mu.Unlock()
+
+	_, sftpClient, err := m.doSFTP(w.SessionID)
+	if err != nil {
+		w.mu.Lock()
+		w.LastErr = err
+		w.Status = "idle"
+		w.mu.Unlock()
+		w.signalIdle()
+		return
+	}
+
+	bytes, transferErr := sftpClient.SyncWithIgnore(w.Source, w.Dest, w.IgnorePatterns)
+	sftpClient.Close()
+
+	w.mu.Lock()
+	w.LastSync = time.Now()
+	w.LastBytes = bytes
+	w.LastErr = transferErr
+	w.Status = "idle"
+	w.mu.Unlock()
+
+	w.signalIdle()
+}
+
+func (w *SyncWatch) signalIdle() {
+	select {
+	case w.idleCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) SyncStop(name string) error {
+	m.syncMu.Lock()
+	w, ok := m.syncWatches[name]
+	if !ok {
+		m.syncMu.Unlock()
+		return fmt.Errorf("sync watch %q not found", name)
+	}
+	delete(m.syncWatches, name)
+	m.syncMu.Unlock()
+
+	w.mu.Lock()
+	if w.Status == "stopped" {
+		w.mu.Unlock()
+		return nil
+	}
+	w.Status = "stopped"
+	w.mu.Unlock()
+
+	close(w.done)
+	return nil
+}
+
+func (m *Manager) SyncList() []*protocol.SyncListResult {
+	m.syncMu.RLock()
+	watches := make([]*SyncWatch, 0, len(m.syncWatches))
+	for _, w := range m.syncWatches {
+		watches = append(watches, w)
+	}
+	m.syncMu.RUnlock()
+
+	results := make([]*protocol.SyncListResult, 0, len(watches))
+	for _, w := range watches {
+		w.mu.Lock()
+		r := &protocol.SyncListResult{
+			Name:      w.Name,
+			Source:    w.Source,
+			Dest:      w.Dest,
+			Status:    w.Status,
+			LastBytes: w.LastBytes,
+		}
+		if !w.LastSync.IsZero() {
+			r.LastSync = w.LastSync.Format("15:04:05")
+		}
+		w.mu.Unlock()
+		results = append(results, r)
+	}
+	return results
+}
+
+func (m *Manager) WaitSync(name string) error {
+	m.syncMu.RLock()
+	w, ok := m.syncWatches[name]
+	m.syncMu.RUnlock()
+	if !ok {
+		return nil
+	}
+
+	w.mu.Lock()
+	status := w.Status
+	w.mu.Unlock()
+
+	if status == "idle" || status == "stopped" {
+		return nil
+	}
+
+	<-w.idleCh
+	return nil
+}
+
 func (m *Manager) monitorReconnect(ms *ManagedSession) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -899,7 +854,6 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			continue
 		}
 
-		// Idle timeout: release sessions with no activity and no active forwards
 		if status == "connected" {
 			ms.mu.RLock()
 			idle := time.Since(ms.lastActivity)
@@ -928,9 +882,6 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 
 		isAlive := false
 		if sshClient != nil && sshClient.Client != nil {
-			// SendRequest with wantReply=true can block indefinitely on a dead
-			// TCP connection (no RST received). Run it in a goroutine and treat
-			// no-response-within-5s the same as an error.
 			aliveCh := make(chan bool, 1)
 			go func() {
 				_, _, err := sshClient.Client.SendRequest("keepalive@gssh", true, nil)
@@ -939,7 +890,6 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			select {
 			case isAlive = <-aliveCh:
 			case <-time.After(5 * time.Second):
-				// No reply — treat connection as dead.
 			}
 		}
 
@@ -955,7 +905,6 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 				sshClient.Close()
 			}
 
-			// Try to reconnect (respects jump host config)
 			newClient, err := connectSession(ms)
 			if err != nil {
 				ms.mu.Lock()
@@ -977,19 +926,13 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			ms.lastActivity = time.Now()
 			ms.mu.Unlock()
 
-			// Restore forwards
 			m.restoreForwards(ms)
 		}
 	}
 }
 
-// restoreForwards restores all forwards after reconnection
 func (m *Manager) restoreForwards(ms *ManagedSession) {
 	ms.mu.RLock()
-	forwards := make(map[string]*portforward.Forwarder)
-	for k, v := range ms.Forwards {
-		forwards[k] = v
-	}
 	sshClient := ms.SSHClient
 	ms.mu.RUnlock()
 
@@ -997,9 +940,11 @@ func (m *Manager) restoreForwards(ms *ManagedSession) {
 		return
 	}
 
-	for _, f := range forwards {
+	ms.mu.RLock()
+	for _, f := range ms.Forwards {
 		f.Restart(sshClient.Client)
 	}
+	ms.mu.RUnlock()
 }
 
 func toProtocolSession(ms *ManagedSession) *protocol.Session {

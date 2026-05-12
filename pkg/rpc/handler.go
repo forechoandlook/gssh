@@ -15,25 +15,20 @@ import (
 	"gssh/internal/session"
 )
 
-// Handler handles JSON-RPC requests
 type Handler struct {
 	manager      *session.Manager
 	shutdownFunc func()
 	restartFunc  func()
 }
 
-// NewHandler creates a new RPC handler
 func NewHandler(manager *session.Manager) *Handler {
 	return &Handler{manager: manager}
 }
 
-// SetShutdownFunc registers a callback invoked when a "shutdown" RPC is received.
 func (h *Handler) SetShutdownFunc(f func()) { h.shutdownFunc = f }
 
-// SetRestartFunc registers a callback invoked when a "restart" RPC is received.
 func (h *Handler) SetRestartFunc(f func()) { h.restartFunc = f }
 
-// Handle processes a JSON-RPC request
 func (h *Handler) Handle(data []byte) ([]byte, error) {
 	var req protocol.Request
 	if err := json.Unmarshal(data, &req); err != nil {
@@ -64,7 +59,7 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 		result, err = h.manager.ConnectWithJump(params.User, params.Host, params.Port, params.Password, params.KeyPath, params.JumpHost, params.Alias)
 
 	case "disconnect":
-		var params protocol.DisconnectParams
+		var params protocol.SessionIDParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return h.errorResponse(req.ID, -32602, "Invalid params")
 		}
@@ -77,10 +72,40 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 		}
 		result, err = h.manager.Reconnect(params.SessionID)
 
+	case "sync":
+		var params protocol.SyncParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return h.errorResponse(req.ID, -32602, "Invalid params")
+		}
+		result, err = h.manager.Sync(params.SessionID, params.Source, params.Dest, params.IgnorePatterns)
+
+	case "sync_watch":
+		var params protocol.SyncWatchParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return h.errorResponse(req.ID, -32602, "Invalid params")
+		}
+		result, err = h.manager.SyncWatch(params.SessionID, params.Source, params.Dest, params.Name, params.IgnorePatterns)
+
+	case "sync_list":
+		result = h.manager.SyncList()
+
+	case "sync_stop":
+		var params protocol.SyncStopParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return h.errorResponse(req.ID, -32602, "Invalid params")
+		}
+		err = h.manager.SyncStop(params.Name)
+
 	case "exec":
 		var params protocol.ExecParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return h.errorResponse(req.ID, -32602, "Invalid params")
+		}
+		// Wait for sync watch if requested
+		if params.WaitSync != "" {
+			if werr := h.manager.WaitSync(params.WaitSync); werr != nil {
+				return h.errorResponse(req.ID, -32000, werr.Error())
+			}
 		}
 		result, err = h.manager.Exec(params.SessionID, params.Command, params.Timeout, params.Sudo, params.SudoPassword, params.SudoUser, params.SudoLogin, params.Su, params.SuPassword, params.SuUser, params.SuLogin)
 
@@ -118,13 +143,6 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 		}
 		result, err = h.manager.SCP(params.SessionID, params.Source, params.Dest, params.IsUpload)
 
-	case "sync":
-		var params protocol.SyncParams
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return h.errorResponse(req.ID, -32602, "Invalid params")
-		}
-		result, err = h.manager.Sync(params.SessionID, params.Source, params.Dest, params.IgnorePatterns)
-
 	default:
 		return h.errorResponse(req.ID, -32601, fmt.Sprintf("Method not found: %s", req.Method))
 	}
@@ -157,8 +175,6 @@ func (h *Handler) errorResponse(id interface{}, code int, message string) ([]byt
 	return json.Marshal(resp)
 }
 
-// ServeUnixSocket starts the RPC server on a Unix socket.
-// Deprecated: use ServeTCP for cross-platform support.
 func ServeUnixSocket(manager *session.Manager, socketPath string) error {
 	os.Remove(socketPath)
 	listener, err := net.Listen("unix", socketPath)
@@ -169,8 +185,6 @@ func ServeUnixSocket(manager *session.Manager, socketPath string) error {
 	return serve(manager, listener)
 }
 
-// ServeTCP starts the RPC server on a TCP address (e.g. "127.0.0.1:7272").
-// Works on all platforms including Windows.
 func ServeTCP(manager *session.Manager, addr string) error {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -179,13 +193,10 @@ func ServeTCP(manager *session.Manager, addr string) error {
 	return serve(manager, listener)
 }
 
-// serveTCPListener allows testing to pass a listener directly so it can be closed.
 func serveTCPListener(manager *session.Manager, listener net.Listener) error {
 	return serve(manager, listener)
 }
 
-// ServeTCPHandler starts the RPC server using a pre-created Handler.
-// Use this when you need to configure shutdown/restart callbacks before serving.
 func ServeTCPHandler(handler *Handler, addr string) error {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -228,8 +239,6 @@ func serve(manager *session.Manager, listener net.Listener) error {
 func handleConnection(conn net.Conn, handler *Handler) {
 	defer conn.Close()
 
-	// Use a scanner to read newline-delimited JSON requests.
-	// Each request is one line; max 1 MB to handle large commands/paths.
 	const maxMsgSize = 1024 * 1024
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, maxMsgSize), maxMsgSize)
@@ -242,7 +251,6 @@ func handleConnection(conn net.Conn, handler *Handler) {
 			continue
 		}
 
-		// Add newline to delimit the response
 		response = append(response, '\n')
 		_, err = conn.Write(response)
 		if err != nil {
@@ -255,7 +263,6 @@ func handleConnection(conn net.Conn, handler *Handler) {
 	}
 }
 
-// HTTPHandler creates an HTTP handler for testing
 func HTTPHandler(manager *session.Manager) http.Handler {
 	handler := NewHandler(manager)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
