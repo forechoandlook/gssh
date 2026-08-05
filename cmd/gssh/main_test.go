@@ -2,13 +2,15 @@ package main
 
 import (
 	"encoding/json"
-	"net"
+	"flag"
+	"gssh/internal/config"
+	"gssh/internal/protocol"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"gssh/internal/protocol"
 )
 
 func TestIsIPAddress(t *testing.T) {
@@ -459,6 +461,82 @@ func TestHandleReconnect(t *testing.T) {
 
 	if receivedMethod != "reconnect" {
 		t.Errorf("expected reconnect method, got %s", receivedMethod)
+	}
+}
+
+func TestCommandInputAndTmuxPasteCommand(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.String("unused", "", "")
+	if err := fs.Parse([]string{"echo one\necho 'two'"}); err != nil {
+		t.Fatal(err)
+	}
+	text, err := commandInput(fs, false, "")
+	if err != nil {
+		t.Fatalf("commandInput: %v", err)
+	}
+	if text != "echo one\necho 'two'" {
+		t.Fatalf("newlines changed: %q", text)
+	}
+
+	forwarded := tmuxPasteCommand("deploy:0.1", text, true)
+	if strings.Contains(forwarded, text) {
+		t.Fatalf("raw text must not be embedded in transport command: %s", forwarded)
+	}
+	if !strings.Contains(forwarded, "tmux paste-buffer -d -t 'deploy:0.1'") ||
+		!strings.Contains(forwarded, "tmux send-keys -t 'deploy:0.1' Enter") {
+		t.Fatalf("unexpected tmux command: %s", forwarded)
+	}
+}
+
+func TestHandleExecResolvesSavedAlias(t *testing.T) {
+	tempDir := t.TempDir()
+	originalHome := os.Getenv("HOME")
+	os.Setenv("HOME", tempDir)
+	defer os.Setenv("HOME", originalHome)
+
+	sm, err := config.NewSessionManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.SaveAlias("prod", "session-prod", "example.test", "deploy"); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	paramsCh := make(chan protocol.ExecParams, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var req protocol.Request
+		if err := json.NewDecoder(conn).Decode(&req); err != nil {
+			return
+		}
+		var params protocol.ExecParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return
+		}
+		paramsCh <- params
+		response, _ := json.Marshal(protocol.Response{JSONRPC: "2.0", Result: protocol.ExecResult{}, ID: req.ID})
+		conn.Write(append(response, '\n'))
+	}()
+
+	if err := handleExec([]string{"-s", "prod", "echo", "hello"}, ln.Addr().String()); err != nil {
+		t.Fatalf("handleExec: %v", err)
+	}
+	params := <-paramsCh
+	if params.SessionID != "session-prod" {
+		t.Fatalf("got session ID %q, want saved alias target", params.SessionID)
+	}
+	if params.Command != "echo hello" {
+		t.Fatalf("got command %q", params.Command)
 	}
 }
 

@@ -294,6 +294,28 @@ gssh update
 | `--su-user`   | 切换到指定用户（默认：root）             |
 | `--su-login`  | su login shell（su -）                   |
 | `--wait-sync name` | 等待指定 sync 任务完成后执行        |
+| `--stdin` | 从标准输入读取完整命令，保留换行和缩进 |
+| `--file path` | 从文件读取完整命令，保留换行和缩进 |
+
+多行脚本建议通过 stdin 或文件传入，避免本地 shell 改写换行：
+
+```bash
+printf 'cd /srv/app\nmake test\nmake deploy\n' | gssh exec -s prod --stdin
+gssh exec -s prod --file ./deploy.sh
+```
+
+### Send（透传到远端 tmux）
+
+`send` 将文本原样粘贴到远端现有 tmux pane/window；默认会再发送 Enter。文本在本地编码后传输，因此多行、引号和 shell 元字符不会在传输层被重新解释。
+
+```bash
+gssh send -s prod --tmux deploy:0.1 "systemctl restart app"
+gssh send -s prod --tmux deploy:0.1 --file ./commands.txt
+printf 'tail -f /var/log/app.log\n' | gssh send -s prod --tmux deploy:0.1 --stdin
+gssh send -s prod --tmux deploy:0.1 --no-enter "partial command"
+```
+
+远端需要已安装 tmux；省略 `--tmux` 时使用 tmux 当前目标。
 
 ### Forward 命令
 

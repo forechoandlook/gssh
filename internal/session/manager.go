@@ -209,9 +209,6 @@ func (m *Manager) Disconnect(sessionID string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("session not found")
 	}
-	if m.defaultID == sessionID {
-		m.defaultID = ""
-	}
 	m.mu.Unlock()
 
 	ms.mu.Lock()
@@ -221,6 +218,36 @@ func (m *Manager) Disconnect(sessionID string) error {
 
 	if sshClient != nil {
 		sshClient.Close()
+	}
+	return nil
+}
+
+// Remove disconnects and forgets a session. Unlike Disconnect, this is an
+// explicit destructive action and invalidates saved aliases that point to the
+// session until they are reconnected or updated.
+func (m *Manager) Remove(sessionID string) error {
+	m.mu.Lock()
+	if sessionID == "" {
+		sessionID = m.defaultID
+	}
+	ms, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("session not found")
+	}
+	delete(m.sessions, sessionID)
+	if m.defaultID == sessionID {
+		m.defaultID = ""
+	}
+	m.mu.Unlock()
+
+	ms.mu.Lock()
+	sshClient := ms.SSHClient
+	ms.SSHClient = nil
+	ms.Status = "removed"
+	ms.mu.Unlock()
+	if sshClient != nil {
+		return sshClient.Close()
 	}
 	return nil
 }
@@ -861,7 +888,10 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			ms.mu.RUnlock()
 
 			if idle > idleTimeout && fwdCount == 0 {
-				log.Printf("session %s (%s@%s) idle for %v, releasing resources", ms.ID, ms.User, ms.Host, idle.Round(time.Second))
+				// Keep the ManagedSession and its ID. Saved aliases resolve to this ID,
+				// so deleting it made aliases impossible to reconnect after an idle
+				// cleanup. We only release the SSH transport; Reconnect can restore it.
+				log.Printf("session %s (%s@%s) idle for %v, releasing transport", ms.ID, ms.User, ms.Host, idle.Round(time.Second))
 				ms.mu.Lock()
 				c := ms.SSHClient
 				ms.SSHClient = nil
@@ -870,13 +900,7 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 				if c != nil {
 					c.Close()
 				}
-				m.mu.Lock()
-				delete(m.sessions, ms.ID)
-				if m.defaultID == ms.ID {
-					m.defaultID = ""
-				}
-				m.mu.Unlock()
-				return
+				continue
 			}
 		}
 

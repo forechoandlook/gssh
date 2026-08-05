@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -84,10 +85,14 @@ func main() {
 		err = handleConnect(subArgs, socketPath)
 	case "disconnect":
 		err = handleDisconnect(subArgs, socketPath)
+	case "remove", "rm":
+		err = handleRemove(subArgs, socketPath)
 	case "reconnect":
 		err = handleReconnect(subArgs, socketPath)
 	case "exec":
 		err = handleExec(subArgs, socketPath)
+	case "send":
+		err = handleSend(subArgs, socketPath)
 	case "list", "ls":
 		err = handleList(socketPath)
 	case "use":
@@ -287,6 +292,10 @@ func parseInterspersed(fs *flag.FlagSet, args []string) {
 	var flagArgs, posArgs []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--" {
+			posArgs = append(posArgs, args[i+1:]...)
+			break
+		}
 		if !strings.HasPrefix(arg, "-") {
 			posArgs = append(posArgs, arg)
 			continue
@@ -310,6 +319,47 @@ func parseInterspersed(fs *flag.FlagSet, args []string) {
 		}
 	}
 	fs.Parse(append(flagArgs, posArgs...))
+}
+
+func resolveSavedSessionID(id string) (string, error) {
+	if id == "" {
+		return "", nil
+	}
+	sm, err := config.NewSessionManager()
+	if err != nil {
+		return "", fmt.Errorf("failed to load saved session aliases: %w", err)
+	}
+	return sm.GetSessionID(id), nil
+}
+
+func commandInput(fs *flag.FlagSet, fromStdin bool, filePath string) (string, error) {
+	if fromStdin && filePath != "" {
+		return "", fmt.Errorf("use only one of --stdin or --file")
+	}
+	if fromStdin {
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return "", fmt.Errorf("failed to read command from stdin: %w", err)
+		}
+		if len(data) == 0 {
+			return "", fmt.Errorf("empty command from stdin")
+		}
+		return string(data), nil
+	}
+	if filePath != "" {
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return "", fmt.Errorf("failed to read command file: %w", err)
+		}
+		if len(data) == 0 {
+			return "", fmt.Errorf("empty command file")
+		}
+		return string(data), nil
+	}
+	if fs.NArg() < 1 {
+		return "", fmt.Errorf("command required")
+	}
+	return strings.Join(fs.Args(), " "), nil
 }
 
 func handleConnect(args []string, socketPath string) error {
@@ -391,13 +441,21 @@ func handleDisconnect(args []string, socketPath string) error {
 	return handleSessionAction(args, socketPath, "disconnect", nil, "Disconnected")
 }
 
+func handleRemove(args []string, socketPath string) error {
+	return handleSessionAction(args, socketPath, "remove", nil, "Session removed")
+}
+
 func handleReconnect(args []string, socketPath string) error {
 	return handleSessionAction(args, socketPath, "reconnect", func(result []byte) error {
 		var session protocol.Session
 		if err := json.Unmarshal(result, &session); err != nil {
 			return fmt.Errorf("failed to parse result: %w", err)
 		}
-		fmt.Printf("Reconnected: %s@%s (ID: %s)\n", session.User, session.Host, session.ID)
+		host := session.Host
+		if session.Alias != "" {
+			host = session.Alias + " (" + session.Host + ")"
+		}
+		fmt.Printf("Reconnected: %s@%s (ID: %s)\n", session.User, host, session.ID)
 		return nil
 	}, "")
 }
@@ -413,10 +471,14 @@ func handleSessionAction(args []string, socketPath, method string, parseResult f
 	if sessionIDStr == "" && fs.NArg() > 0 {
 		sessionIDStr = fs.Arg(0)
 	}
+	resolvedID, err := resolveSavedSessionID(sessionIDStr)
+	if err != nil {
+		return err
+	}
 
 	params := struct {
 		SessionID string `json:"session_id"`
-	}{SessionID: sessionIDStr}
+	}{SessionID: resolvedID}
 
 	result, err := sendRequest(socketPath, method, params)
 	if err != nil {
@@ -449,13 +511,19 @@ func handleExec(args []string, socketPath string) error {
 	suLogin := fs.Bool("su-login", false, "Run su with login shell (su -)")
 	askSuPassword := fs.Bool("ask-su-pass", false, "Interactively ask for su password")
 	waitSync := fs.String("wait-sync", "", "Wait for named sync watch to finish before executing")
+	fromStdin := fs.Bool("stdin", false, "Read the command from standard input, preserving newlines")
+	commandFile := fs.String("file", "", "Read the command from a file, preserving newlines")
 
 	parseInterspersed(fs, args)
 
-	if fs.NArg() < 1 {
-		return fmt.Errorf("command required")
+	command, err := commandInput(fs, *fromStdin, *commandFile)
+	if err != nil {
+		return err
 	}
-	command := strings.Join(fs.Args(), " ")
+	resolvedID, err := resolveSavedSessionID(*sessionID)
+	if err != nil {
+		return err
+	}
 
 	// Check if sudo is needed
 	needsSudo := *useSudo || strings.Contains(command, "sudo")
@@ -486,7 +554,7 @@ func handleExec(args []string, socketPath string) error {
 	}
 
 	params := protocol.ExecParams{
-		SessionID:    *sessionID,
+		SessionID:    resolvedID,
 		Command:      command,
 		Timeout:      *timeout,
 		Sudo:         needsSudo,
@@ -520,6 +588,53 @@ func handleExec(args []string, socketPath string) error {
 	}
 
 	return nil
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\\"'\\\"'") + "'"
+}
+
+func tmuxPasteCommand(target, text string, pressEnter bool) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(text))
+	decoded := fmt.Sprintf("(printf %%s %s | base64 -d 2>/dev/null || printf %%s %s | base64 -D)", shellQuote(encoded), shellQuote(encoded))
+	targetArg := ""
+	if target != "" {
+		targetArg = " -t " + shellQuote(target)
+	}
+	command := decoded + " | tmux load-buffer - && tmux paste-buffer -d" + targetArg
+	if pressEnter {
+		command += " && tmux send-keys" + targetArg + " Enter"
+	}
+	return command
+}
+
+// handleSend pastes text into an existing remote tmux pane. Encoding the text
+// locally keeps quotes, newlines, and shell metacharacters intact instead of
+// treating them as part of the transport command.
+func handleSend(args []string, socketPath string) error {
+	fs := flag.NewFlagSet("send", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+
+	sessionID := fs.String("s", "", "Session ID or saved alias")
+	tmuxTarget := fs.String("tmux", "", "Remote tmux target pane/window (for example deploy:0.1)")
+	fromStdin := fs.Bool("stdin", false, "Read text from standard input, preserving newlines")
+	commandFile := fs.String("file", "", "Read text from a file, preserving newlines")
+	noEnter := fs.Bool("no-enter", false, "Paste without sending Enter")
+
+	parseInterspersed(fs, args)
+	text, err := commandInput(fs, *fromStdin, *commandFile)
+	if err != nil {
+		return err
+	}
+
+	forwarded := tmuxPasteCommand(*tmuxTarget, text, !*noEnter)
+	execArgs := []string{"--"}
+	if *sessionID != "" {
+		execArgs = append([]string{"-s", *sessionID, "--"}, forwarded)
+	} else {
+		execArgs = append(execArgs, forwarded)
+	}
+	return handleExec(execArgs, socketPath)
 }
 
 func handleList(socketPath string) error {
@@ -1419,9 +1534,11 @@ Usage:
   gssh connect [host_alias]
   gssh connect -u user -h host [-p port] [-i key_path] [-P password] [--ask-pass]
               [-J jump_user@jump_host[:port]] [-JP jump_password] [-Ji jump_key]
-  gssh disconnect [session_id]
+  gssh disconnect [session_id]                         # retain session for reconnect
+  gssh remove [session_id]                             # permanently remove it from daemon
   gssh reconnect [session_id]
-  gssh exec [-s session_id] [--sudo] [--sudo-password password | --ask-sudo-pass] [-u user] [-i] [--wait-sync name] "command"
+  gssh exec [-s session_id|saved_alias] [--stdin | --file command.sh] [--sudo] [--wait-sync name] "command"
+  gssh send [-s session_id|saved_alias] [--tmux pane] [--stdin | --file commands.sh] [--no-enter] "command"
   gssh list
   gssh use <session_id> [--save <alias>]
   gssh use <alias>
@@ -1477,6 +1594,10 @@ Options:
   --save <alias>       Save session as alias (for use command)
   --list               List saved session aliases (for use command)
   --forget <alias>     Remove saved alias (for use command)
+  --stdin              Read command/text from standard input without changing newlines
+  --file path          Read command/text from a file without changing newlines
+  --tmux target        Paste text into a remote tmux pane/window (send command)
+  --no-enter           Do not send Enter after a tmux paste (send command)
   -l local             Local port
   -r remote            Remote port
   -R                   Remote port forward (default: local)
@@ -1495,6 +1616,8 @@ Examples:
   gssh use prod                         # Use saved alias
   gssh use --list                       # Show all saved aliases
   gssh exec "ls -la"
+  printf 'cd /srv/app\nmake deploy\n' | gssh exec -s prod --stdin
+  gssh send -s prod --tmux deploy:0.1 --file deploy-commands.sh
   gssh exec --sudo --sudo-password 1234 "ls /root/"
   gssh forward -l 8080 -r 80
   gssh scp -put local.txt /home/user/remote.txt

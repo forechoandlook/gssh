@@ -2,9 +2,9 @@ package rpc
 
 import (
 	"encoding/json"
-	"testing"
 	"gssh/internal/protocol"
 	"gssh/internal/session"
+	"testing"
 )
 
 func TestHandler_HandleAllMethods(t *testing.T) {
@@ -12,7 +12,7 @@ func TestHandler_HandleAllMethods(t *testing.T) {
 	h := NewHandler(manager)
 
 	methods := []string{
-		"connect", "disconnect", "reconnect", "exec",
+		"connect", "disconnect", "remove", "reconnect", "exec",
 		"use", "forward", "forwards", "forward_close",
 		"scp", "sync", "sync_watch", "sync_list", "sync_stop",
 	}

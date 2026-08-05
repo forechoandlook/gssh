@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 
 	"gssh/internal/protocol"
 	"gssh/internal/session"
@@ -64,6 +64,13 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 			return h.errorResponse(req.ID, -32602, "Invalid params")
 		}
 		err = h.manager.Disconnect(params.SessionID)
+
+	case "remove":
+		var params protocol.SessionIDParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return h.errorResponse(req.ID, -32602, "Invalid params")
+		}
+		err = h.manager.Remove(params.SessionID)
 
 	case "reconnect":
 		var params protocol.ReconnectParams

@@ -2,7 +2,7 @@
 name: use-gssh
 description: "Manage SSH sessions with gssh CLI for agents"
 allowed-tools: Read, Write, Glob, Grep, Bash
-version: 3.0.0
+version: 3.1.0
 ---
 完全非交互、纯脚本化。所有密码和参数通过命令行或环境变量传递。
 
@@ -30,6 +30,7 @@ gssh connect -u user -h host -P "pass"     # 密码
 gssh connect -u user -h host -i ~/.ssh/id_ed25519  # 密钥
 gssh use <session_id> --save prod          # 保存为别名
 gssh use prod                              # 切换到别名
+gssh reconnect prod                        # 保存的别名也可直接重连
 ```
 
 ## 环境变量（.env 文件）
@@ -62,7 +63,24 @@ gssh exec --su --su-login "whoami"       # su - login shell
 
 # 等待 sync 完成后执行
 gssh exec --wait-sync myapp "bash deploy.sh"
+
+# 多行命令：原样从 stdin 或文件传入
+printf 'cd /srv/app\nmake test\nmake deploy\n' | gssh exec -s prod --stdin
+gssh exec -s prod --file ./deploy.sh
 ```
+
+## 向远端 tmux 透传文本
+
+`send` 复用远端已存在的 tmux pane/window；命令实际在那个 pane 原有的 shell 或 REPL 中执行，会保留其工作目录、环境变量和程序上下文。SSH 仅用于将文本粘贴到该 pane，默认自动发送 Enter。
+
+```bash
+gssh send -s prod --tmux deploy:0.1 "systemctl restart app"
+gssh send -s prod --tmux deploy:0.1 --file ./commands.txt
+printf 'tail -f /var/log/app.log\n' | gssh send -s prod --tmux deploy:0.1 --stdin
+gssh send -s prod --tmux deploy:0.1 --no-enter "partial command"
+```
+
+远端需要有 tmux。`--tmux` 可省略，此时由 tmux 选择当前 target；`--no-enter` 可用于分段构造命令。
 
 ## 文件同步
 
@@ -117,8 +135,9 @@ gssh forward --close <id>         # 关闭
 gssh list
 gssh use --list
 gssh use --forget prod
-gssh disconnect
-gssh reconnect -s <id>
+gssh disconnect                 # 保留记录，列表显示 disconnected，可 reconnect
+gssh reconnect -s <id-or-alias>
+gssh remove -s <id-or-alias>    # 显式从 daemon 移除会话
 ```
 
 ## 工作流

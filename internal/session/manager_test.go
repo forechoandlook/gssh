@@ -255,11 +255,41 @@ func TestManagerDisconnect(t *testing.T) {
 	if err != nil {
 		t.Errorf("expected successful disconnect, got error: %v", err)
 	}
+	// Disconnect intentionally keeps the session record so its stable ID (and
+	// any local alias which points at it) can be reconnected later.
+	sessions := manager.List()
+	if len(sessions) != 1 || sessions[0].ID != sess.ID || sessions[0].Status != "disconnected" {
+		t.Fatalf("disconnect should retain a disconnected session, got %+v", sessions)
+	}
+	if _, err := manager.Reconnect(""); err != nil {
+		t.Fatalf("default disconnected session should reconnect: %v", err)
+	}
 
 	// Disconnect non-existent
 	err = manager.Disconnect("invalid-id")
 	if err == nil {
 		t.Errorf("expected error for non-existent session, got nil")
+	}
+}
+
+func TestManagerRemove(t *testing.T) {
+	overrideHomeDir(t)
+	host, port, cleanup := startDummySSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	if err := manager.Remove(sess.ID); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if sessions := manager.List(); len(sessions) != 0 {
+		t.Fatalf("expected removed session to be absent, got %+v", sessions)
+	}
+	if _, err := manager.Reconnect(sess.ID); err == nil {
+		t.Fatal("expected reconnecting a removed session to fail")
 	}
 }
 
