@@ -48,7 +48,12 @@ func knownHostsCallback(knownHostsPath string, cb ssh.HostKeyCallback) ssh.HostK
 			return err
 		}
 
-		if len(keyErr.Want) == 0 {
+		// knownhosts returns KeyError both for an unknown host and when the
+		// server presents a host-key algorithm not yet recorded for a known
+		// host.  The latter is safe to learn: keep accepting the existing key
+		// for its algorithm, while recording the additional algorithm.  A
+		// different key for an already-recorded algorithm remains a mismatch.
+		if len(keyErr.Want) == 0 || hostKeyAlgorithmIsUnknown(keyErr.Want, key) {
 			f, fErr := os.OpenFile(knownHostsPath, os.O_APPEND|os.O_WRONLY, 0600)
 			if fErr != nil {
 				return fmt.Errorf("failed to open known_hosts for appending: %w", fErr)
@@ -69,6 +74,15 @@ func knownHostsCallback(knownHostsPath string, cb ssh.HostKeyCallback) ssh.HostK
 
 		return err
 	}
+}
+
+func hostKeyAlgorithmIsUnknown(knownKeys []knownhosts.KnownKey, key ssh.PublicKey) bool {
+	for _, knownKey := range knownKeys {
+		if knownKey.Key.Type() == key.Type() {
+			return false
+		}
+	}
+	return true
 }
 
 func getHostKeyCallback() (ssh.HostKeyCallback, error) {
