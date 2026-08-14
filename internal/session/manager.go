@@ -59,6 +59,7 @@ type ManagedSession struct {
 	Alias        string
 	lastActivity time.Time
 	Forwards     map[string]*portforward.Forwarder
+	monitoring   bool
 	mu           sync.RWMutex
 }
 
@@ -167,9 +168,7 @@ func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath
 	}
 
 	m.sessions[id] = ms
-	if m.defaultID == "" {
-		m.defaultID = id
-	}
+	m.defaultID = id
 	m.mu.Unlock()
 
 	sshClient, err := connectSession(ms)
@@ -194,7 +193,7 @@ func (m *Manager) ConnectWithJump(user, host string, port int, password, keyPath
 	ms.lastActivity = time.Now()
 	ms.mu.Unlock()
 
-	go m.monitorReconnect(ms)
+	m.ensureMonitor(ms)
 
 	return toProtocolSession(ms), nil
 }
@@ -216,6 +215,7 @@ func (m *Manager) Disconnect(sessionID string) error {
 	ms.Status = "disconnected"
 	ms.mu.Unlock()
 
+	m.suspendForwards(ms)
 	if sshClient != nil {
 		sshClient.Close()
 	}
@@ -273,6 +273,7 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	ms.mu.Unlock()
 
 	if existingClient != nil {
+		m.suspendForwards(ms)
 		existingClient.Close()
 	}
 
@@ -302,6 +303,7 @@ func (m *Manager) Reconnect(sessionID string) (*protocol.Session, error) {
 	m.mu.Unlock()
 
 	m.restoreForwards(ms)
+	m.ensureMonitor(ms)
 	return toProtocolSession(ms), nil
 }
 
@@ -507,6 +509,10 @@ func (m *Manager) AddForward(sessionID, forwardType string, localPort, remotePor
 	if err != nil {
 		return nil, err
 	}
+	if err := forwarder.Start(); err != nil {
+		forwarder.Close()
+		return nil, err
+	}
 
 	id := uuid.New().String()[:8]
 	forwarder.ID = id
@@ -528,8 +534,6 @@ func (m *Manager) AddForward(sessionID, forwardType string, localPort, remotePor
 	}
 	m.mu.RUnlock()
 	m.forwardMu.Unlock()
-
-	go forwarder.Start()
 
 	return &protocol.Forward{
 		ID:     id,
@@ -863,9 +867,40 @@ func (m *Manager) WaitSync(name string) error {
 	return nil
 }
 
+func (m *Manager) ensureMonitor(ms *ManagedSession) {
+	ms.mu.Lock()
+	if ms.monitoring {
+		ms.mu.Unlock()
+		return
+	}
+	ms.monitoring = true
+	ms.mu.Unlock()
+	go m.monitorReconnect(ms)
+}
+
+func (m *Manager) suspendForwards(ms *ManagedSession) {
+	ms.mu.RLock()
+	forwards := make([]*portforward.Forwarder, 0, len(ms.Forwards))
+	for _, f := range ms.Forwards {
+		forwards = append(forwards, f)
+	}
+	ms.mu.RUnlock()
+	for _, f := range forwards {
+		f.Close()
+	}
+}
+
 func (m *Manager) monitorReconnect(ms *ManagedSession) {
+	defer func() {
+		ms.mu.Lock()
+		ms.monitoring = false
+		ms.mu.Unlock()
+	}()
+
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	retryDelay := 5 * time.Second
+	var nextAttempt time.Time
 
 	for range ticker.C {
 		ms.mu.RLock()
@@ -873,7 +908,7 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 		sshClient := ms.SSHClient
 		ms.mu.RUnlock()
 
-		if status == "disconnected" {
+		if status == "disconnected" || status == "removed" {
 			return
 		}
 
@@ -918,6 +953,9 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 		}
 
 		if !isAlive {
+			if time.Now().Before(nextAttempt) {
+				continue
+			}
 			ms.mu.Lock()
 			ms.Status = "reconnecting"
 			if sshClient != nil {
@@ -926,6 +964,7 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			ms.mu.Unlock()
 
 			if sshClient != nil {
+				m.suspendForwards(ms)
 				sshClient.Close()
 			}
 
@@ -936,6 +975,13 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 					ms.Status = "offline"
 				}
 				ms.mu.Unlock()
+				nextAttempt = time.Now().Add(retryDelay)
+				if retryDelay < time.Minute {
+					retryDelay *= 2
+					if retryDelay > time.Minute {
+						retryDelay = time.Minute
+					}
+				}
 				continue
 			}
 
@@ -951,6 +997,8 @@ func (m *Manager) monitorReconnect(ms *ManagedSession) {
 			ms.mu.Unlock()
 
 			m.restoreForwards(ms)
+			retryDelay = 5 * time.Second
+			nextAttempt = time.Time{}
 		}
 	}
 }
@@ -965,10 +1013,14 @@ func (m *Manager) restoreForwards(ms *ManagedSession) {
 	}
 
 	ms.mu.RLock()
+	forwards := make([]*portforward.Forwarder, 0, len(ms.Forwards))
 	for _, f := range ms.Forwards {
-		f.Restart(sshClient.Client)
+		forwards = append(forwards, f)
 	}
 	ms.mu.RUnlock()
+	for _, f := range forwards {
+		f.Restart(sshClient.Client)
+	}
 }
 
 func toProtocolSession(ms *ManagedSession) *protocol.Session {

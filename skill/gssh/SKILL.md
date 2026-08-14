@@ -9,16 +9,14 @@ version: 3.1.0
 ## 安装 / 更新
 
 ```bash
-npm install -g @zzzwy/gssh
-# 或
-curl -sSL https://github.com/forechoandlook/public_tools/releases/download/gssh-latest/install.sh | bash
-gssh update   # 自动检查并更新
+curl -fsSL https://raw.githubusercontent.com/forechoandlook/gssh/main/install.sh | bash
+gssh update   # 立即检查并更新
 ```
 
 ## 启动 daemon
 
 ```bash
-gssh-daemon &          # 直接后台
+gssh-daemon &          # 直接后台；默认每 24 小时自动检查更新
 pm2 start gssh-daemon --name gssh  # 推荐
 ```
 

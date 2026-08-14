@@ -2,8 +2,7 @@
 set -e
 
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
-REPO="forechoandlook/public_tools"
-RELEASE_TAG="gssh-latest"
+REPO="forechoandlook/gssh"
 
 # Colors for output
 RED='\033[0;31m'
@@ -41,9 +40,9 @@ detect_platform() {
 	PLATFORM="${OS}-${ARCH}"
 }
 
-# Get release info from GitHub API
+# Get the latest release info from GitHub API.
 get_release_info() {
-	curl -s "https://api.github.com/repos/${REPO}/releases/tags/${RELEASE_TAG}"
+	curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest"
 }
 
 # Download file from URL
@@ -53,13 +52,9 @@ download_file() {
 	curl -sL "$url" -o "$output"
 }
 
-# Extract version from downloaded version file
+# Extract the latest release version from GitHub's response.
 get_remote_version() {
-	local version_url=$(get_release_info | grep -o '"browser_download_url": *"[^"]*version"' | head -1 | grep -o 'https://[^"]*')
-	if [ -z "$version_url" ]; then
-		return 1
-	fi
-	curl -sL "$version_url"
+	get_release_info | grep -o '"tag_name": *"v\?[^"]*"' | head -1 | sed -E 's/.*"v?([^\"]*)"/\1/'
 }
 
 # Check if gssh is already installed and up to date
@@ -68,7 +63,7 @@ check_installed() {
 		return 1 # Not installed
 	fi
 
-	CURRENT_VERSION=$(gssh --version 2>/dev/null | awk '{print $3}')
+	CURRENT_VERSION=$(gssh --version 2>/dev/null | awk '{print $3}' | cut -d+ -f1)
 	REMOTE_VERSION=$(get_remote_version 2>/dev/null) || return 0
 
 	if [ "$CURRENT_VERSION" = "$REMOTE_VERSION" ]; then

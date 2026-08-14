@@ -28,8 +28,16 @@ func TestForwarder_RemoteStart(t *testing.T) {
 		t.Fatalf("Failed to create remote forwarder: %v", err)
 	}
 
-	f.Start()
+	if err := f.Start(); err == nil {
+		t.Fatal("expected remote forward without an SSH client to fail")
+	}
 	f.Close()
+}
+
+func TestForwarderRejectsUnknownType(t *testing.T) {
+	if _, err := NewForwarder(nil, "invalid", 8080, 80); err == nil {
+		t.Fatal("expected an unsupported forward type to fail")
+	}
 }
 
 func TestForwarder_RestartFailure(t *testing.T) {

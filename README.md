@@ -22,26 +22,11 @@ gssh 是一个供 Agent 使用的 SSH Session 管理工具。通过 Go 语言实
 
 ## 安装
 
-### 使用 npm（推荐）
+### 安装二进制文件
 
 ```bash
-npm install -g @zzzwy/gssh
-```
-
-### 手动安装
-
-```bash
-# 克隆项目
-git clone https://github.com/forechoandlook/gssh.git
-cd gssh
-
-# 构建
-go build -o bin/gssh ./cmd/gssh
-go build -o bin/gssh-daemon ./cmd/daemon
-
-# 复制到系统路径（Linux/macOS）
-sudo cp bin/gssh /usr/local/bin/
-sudo cp bin/gssh-daemon /usr/local/bin/
+# 下载当前平台的最新 Release 并安装到 ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/forechoandlook/gssh/main/install.sh | bash
 ```
 
 ## 启动服务
@@ -53,6 +38,10 @@ gssh-daemon &
 # 或使用后台方式
 nohup gssh-daemon > /dev/null 2>&1 &
 ```
+
+daemon 默认每 24 小时检查一次 GitHub Release。发现新版本时会同时更新
+`gssh` 与 `gssh-daemon`，然后自动重启自身；可用 `-update-interval=0` 禁用，
+或传入例如 `-update-interval=6h` 调整周期。
 
 ## 使用方法
 

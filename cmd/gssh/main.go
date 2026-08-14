@@ -1,9 +1,7 @@
 package main
 
 import (
-	"archive/tar"
 	"bufio"
-	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -11,7 +9,6 @@ import (
 	"io"
 	"math/rand"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -26,6 +23,7 @@ import (
 	"gssh/internal/client"
 	"gssh/internal/config"
 	"gssh/internal/protocol"
+	"gssh/internal/update"
 
 	"golang.org/x/term"
 )
@@ -1067,168 +1065,19 @@ func handleRestart(socketPath string) error {
 }
 
 func handleUpdate() error {
-	// Build local version string
-	localVer := fmt.Sprintf("%s+%s", version, commit)
-
-	// Download remote version file from GitHub
-	resp, err := http.Get("https://github.com/forechoandlook/public_tools/releases/download/gssh-latest/version")
+	exe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("failed to check remote version: %w", err)
+		return fmt.Errorf("resolve executable: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to fetch version file (HTTP %d)", resp.StatusCode)
-	}
-
-	versionData, err := io.ReadAll(resp.Body)
+	updated, latest, err := (update.Client{}).CheckAndUpdate(version, exe)
 	if err != nil {
-		return fmt.Errorf("failed to read version data: %w", err)
+		return err
 	}
-
-	remoteVer := strings.TrimSpace(string(versionData))
-
-	// Check if already up to date
-	if localVer == remoteVer {
-		fmt.Printf("gssh is already up to date (%s)\n", localVer)
-		return nil
-	}
-
-	fmt.Printf("Updating gssh from %s to %s...\n", localVer, remoteVer)
-
-	// Detect platform
-	goos := runtime.GOOS
-	goarch := runtime.GOARCH
-
-	// Map architecture names
-	arch := goarch
-	if arch == "amd64" {
-		arch = "amd64"
-	} else if arch == "arm64" {
-		arch = "arm64"
+	if updated {
+		fmt.Printf("gssh updated to %s. Restart the daemon to use the new version.\n", latest)
 	} else {
-		return fmt.Errorf("unsupported architecture: %s", goarch)
+		fmt.Printf("gssh is already up to date (%s)\n", latest)
 	}
-
-	platform := fmt.Sprintf("%s-%s", goos, arch)
-
-	// Download tar.gz from public_tools
-	tarURL := fmt.Sprintf("https://github.com/forechoandlook/public_tools/releases/download/gssh-latest/gssh-%s.tar.gz", platform)
-
-	resp, err = http.Get(tarURL)
-	if err != nil {
-		return fmt.Errorf("failed to download binary: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to download binary (HTTP %d). Platform %s may not be supported", resp.StatusCode, platform)
-	}
-
-	// Extract tar.gz to temporary location
-	tmpDir := filepath.Join(os.TempDir(), fmt.Sprintf("gssh-update-%d", os.Getpid()))
-	if err := os.MkdirAll(tmpDir, 0700); err != nil {
-		return fmt.Errorf("failed to create temp directory: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	gzr, err := gzip.NewReader(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to decompress: %w", err)
-	}
-	defer gzr.Close()
-
-	tr := tar.NewReader(gzr)
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("failed to read tar: %w", err)
-		}
-
-		targetPath := filepath.Join(tmpDir, header.Name)
-		if header.Typeflag == tar.TypeDir {
-			os.MkdirAll(targetPath, 0755)
-		} else {
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-				return fmt.Errorf("failed to create directory: %w", err)
-			}
-			f, err := os.Create(targetPath)
-			if err != nil {
-				return fmt.Errorf("failed to create file: %w", err)
-			}
-			if _, err := io.Copy(f, tr); err != nil {
-				f.Close()
-				return fmt.Errorf("failed to extract file: %w", err)
-			}
-			f.Close()
-			os.Chmod(targetPath, 0755)
-		}
-	}
-
-	// Get current executable path
-	exePath, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("failed to get executable path: %w", err)
-	}
-
-	exeDir := filepath.Dir(exePath)
-	exeName := filepath.Base(exePath)
-
-	// Handle Windows .exe extension
-	if runtime.GOOS == "windows" && !strings.HasSuffix(exeName, ".exe") {
-		exeName = exeName + ".exe"
-	}
-
-	// Replace gssh binary
-	newGsshPath := filepath.Join(tmpDir, fmt.Sprintf("gssh-%s", platform))
-	if runtime.GOOS == "windows" {
-		newGsshPath = newGsshPath + ".exe"
-	}
-	finalGsshPath := filepath.Join(exeDir, exeName)
-
-	// Backup old binary
-	backupPath := finalGsshPath + ".old"
-	if err := os.Rename(finalGsshPath, backupPath); err != nil {
-		return fmt.Errorf("failed to backup old binary: %w", err)
-	}
-
-	// Move new binary to final location
-	if err := os.Rename(newGsshPath, finalGsshPath); err != nil {
-		// Restore backup if move failed
-		os.Rename(backupPath, finalGsshPath)
-		return fmt.Errorf("failed to install new binary: %w", err)
-	}
-
-	// Also update gssh-daemon if present
-	newDaemonPath := filepath.Join(tmpDir, fmt.Sprintf("gssh-daemon-%s", platform))
-	if runtime.GOOS == "windows" {
-		newDaemonPath = newDaemonPath + ".exe"
-	}
-
-	daemonName := "gssh-daemon"
-	if runtime.GOOS == "windows" {
-		daemonName = daemonName + ".exe"
-	}
-	finalDaemonPath := filepath.Join(exeDir, daemonName)
-
-	if _, err := os.Stat(newDaemonPath); err == nil {
-		daemonBackupPath := finalDaemonPath + ".old"
-		if _, err := os.Stat(finalDaemonPath); err == nil {
-			os.Rename(finalDaemonPath, daemonBackupPath)
-		}
-		if err := os.Rename(newDaemonPath, finalDaemonPath); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to update gssh-daemon: %v\n", err)
-		}
-	}
-
-	// Clean up backup
-	os.Remove(backupPath)
-	os.Remove(finalDaemonPath + ".old")
-
-	fmt.Printf("gssh updated to %s successfully!\n", remoteVer)
 	return nil
 }
 
@@ -1780,7 +1629,7 @@ Recorded: %s (ID: %s)`, entry.Version, entry.OS, entry.Arch, entry.Type, entry.D
 	}
 
 	// URL encode and construct GitHub URL
-	base := "https://github.com/forechoandlook/public_tools/issues/new"
+	base := "https://github.com/forechoandlook/gssh/issues/new"
 	params := url.Values{}
 	params.Set("title", title)
 	params.Set("body", body)

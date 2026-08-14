@@ -237,6 +237,38 @@ func TestManagerConnect(t *testing.T) {
 	}
 }
 
+// TestManagerConnect_NewHostBecomesDefault verifies that connecting to a brand-new
+// host/user/port always switches the active session, matching both the reuse
+// branch of ConnectWithJump and the explicit Use() command. Previously, a new
+// session only became the default when none existed yet, so connecting to host B
+// after already being connected to host A silently left A as the active session.
+func TestManagerConnect_NewHostBecomesDefault(t *testing.T) {
+	overrideHomeDir(t)
+	hostA, portA, cleanupA := startDummySSHServer(t)
+	defer cleanupA()
+	hostB, portB, cleanupB := startDummySSHServer(t)
+	defer cleanupB()
+
+	manager := NewManager()
+
+	sessA, err := manager.Connect("testuser", hostA, portA, "testpass", "")
+	if err != nil {
+		t.Fatalf("expected successful connection to host A, got error: %v", err)
+	}
+	if manager.GetDefaultID() != sessA.ID {
+		t.Fatalf("expected default ID %s after connecting to host A, got %s", sessA.ID, manager.GetDefaultID())
+	}
+
+	sessB, err := manager.Connect("testuser", hostB, portB, "testpass", "")
+	if err != nil {
+		t.Fatalf("expected successful connection to host B, got error: %v", err)
+	}
+
+	if got := manager.GetDefaultID(); got != sessB.ID {
+		t.Errorf("expected connecting to a new host B to become the default session (%s), got %s", sessB.ID, got)
+	}
+}
+
 func TestManagerDisconnect(t *testing.T) {
 	overrideHomeDir(t)
 	host, port, cleanup := startDummySSHServer(t)

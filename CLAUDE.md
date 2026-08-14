@@ -11,8 +11,8 @@ internal/
   config/        - SSH config 解析、.env 文件加载
   portforward/   - 端口转发实现
   client/        - SSH 客户端封装 + SFTP + Sync
+  update/        - GitHub Release 检查与二进制更新
 pkg/rpc/         - RPC handler（把 daemon 收到的请求转发给 Manager）
-npm/             - npm 主包的 JS 文件（bin-wrapper.js 等），workflow 直接 cp
 skill/gssh/      - use-gssh skill，供 AI agent 使用
 ```
 
@@ -39,12 +39,11 @@ skill/gssh/      - use-gssh skill，供 AI agent 使用
 
 **发布流程**
 
-tag 触发 CI（`.github/workflows/publish.yml`）：
-- `build` job 编译所有平台，upload-artifact 共享
-- `publish-npm` matrix 下载 artifact，发布平台包（`@zzzwy/gssh-{os}-{arch}`）
-- `publish-npm-main` 发布主包（从 `npm/` 目录 cp）
-- `publish-github` 上传 GitHub Release
-- `publish-public-tools` 上传 tar.gz + 同步 docs 到 forechoandlook/public_tools
+tag 触发 `.github/workflows/release.yml`：
+- 编译 Linux/macOS 的 amd64 与 arm64 二进制对。
+- 每个 `gssh-{os}-{arch}.tar.gz` 只包含 `gssh` 与 `gssh-daemon`。
+- 二进制注入 tag 版本及短提交号，并直接发布到当前仓库的 GitHub Release。
+- daemon 默认每 24 小时检查一次最新 Release，更新后自动重启。
 
 ## 常用命令
 
@@ -60,4 +59,4 @@ go test -race ./...               # 数据竞争检测
 git tag vX.Y.Z && git push && git push origin vX.Y.Z
 ```
 
-每次修 workflow 后必须打新 tag，不要重打旧 tag（平台包一旦发布不可覆盖）。
+每次发版请使用新 tag；已存在的 GitHub Release tag 不会被覆盖。

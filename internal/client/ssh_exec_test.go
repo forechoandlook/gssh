@@ -3,12 +3,11 @@ package client
 import (
 	"crypto/rand"
 	"crypto/rsa"
-	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"testing"
-	"os"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -84,7 +83,7 @@ func startDummySSHServer(t *testing.T) (string, int, func()) {
 							continue
 						}
 
-						dest := fmt.Sprintf("%s:%d", msg.Raddr, msg.Rport)
+						dest := net.JoinHostPort(msg.Raddr, strconv.FormatUint(uint64(msg.Rport), 10))
 						conn, err := net.Dial("tcp", dest)
 						if err != nil {
 							newChannel.Reject(ssh.ConnectionFailed, "failed to connect")
@@ -137,16 +136,16 @@ func startDummySSHServer(t *testing.T) (string, int, func()) {
 									req.Reply(true, nil)
 								}
 							} else if req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp" {
-                                if req.WantReply {
-                                    // mock reject subsystem to prevent hangs
-                                    req.Reply(false, nil)
-                                }
-                                return
-                            } else {
-                                if req.WantReply {
-                                    req.Reply(false, nil)
-                                }
-                            }
+								if req.WantReply {
+									// mock reject subsystem to prevent hangs
+									req.Reply(false, nil)
+								}
+								return
+							} else {
+								if req.WantReply {
+									req.Reply(false, nil)
+								}
+							}
 						}
 					}()
 				}
@@ -223,36 +222,36 @@ func TestNewSFTPClientFail(t *testing.T) {
 }
 
 func TestUploadFileFail(t *testing.T) {
-    s := &SFTPClient{
-        Client: nil,
-    }
-    _, err := s.uploadFile("/non/existent/file", "/tmp/remote_dest")
-    if err == nil {
-        t.Errorf("expected error, got nil")
-    }
+	s := &SFTPClient{
+		Client: nil,
+	}
+	_, err := s.uploadFile("/non/existent/file", "/tmp/remote_dest")
+	if err == nil {
+		t.Errorf("expected error, got nil")
+	}
 }
 
 func TestExecEnvTerm(t *testing.T) {
 	overrideHomeDir(t)
-    host, port, cleanup := startDummySSHServer(t)
-    defer cleanup()
+	host, port, cleanup := startDummySSHServer(t)
+	defer cleanup()
 
-    c, err := Connect("testuser", host, port, "testpass", "")
-    if err != nil {
-        t.Fatalf("Connect failed: %v", err)
-    }
-    defer c.Close()
+	c, err := Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	defer c.Close()
 
-    // Unset TERM to trigger default logic
-    oldTerm, termSet := os.LookupEnv("TERM")
-    os.Unsetenv("TERM")
-    defer func() {
-        if termSet {
-            os.Setenv("TERM", oldTerm)
-        } else {
-            os.Unsetenv("TERM")
-        }
-    }()
+	// Unset TERM to trigger default logic
+	oldTerm, termSet := os.LookupEnv("TERM")
+	os.Unsetenv("TERM")
+	defer func() {
+		if termSet {
+			os.Setenv("TERM", oldTerm)
+		} else {
+			os.Unsetenv("TERM")
+		}
+	}()
 
-    _, _, _, _ = c.Exec("echo hello")
+	_, _, _, _ = c.Exec("echo hello")
 }

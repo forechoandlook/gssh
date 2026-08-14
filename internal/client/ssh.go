@@ -126,11 +126,19 @@ func NewSSHClient(user, host string, port int, authMethods ...ssh.AuthMethod) (*
 		Timeout:         10 * time.Second,
 	}
 
-	addr := fmt.Sprintf("%s:%d", host, port)
-	client, err := ssh.Dial("tcp", addr, config)
+	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
+	// Explicit TCP keepalives prevent NAT/firewall state from expiring while an
+	// otherwise-idle SSH session is retained by the daemon.
+	conn, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).Dial("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to %s: %w", addr, err)
 	}
+	ncc, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("failed to establish SSH connection to %s: %w", addr, err)
+	}
+	client := ssh.NewClient(ncc, chans, reqs)
 
 	return &SSHClient{Client: client}, nil
 }
