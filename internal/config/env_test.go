@@ -17,7 +17,7 @@ func TestLoadEnvFile(t *testing.T) {
 		t.Fatalf("failed to write test env file: %v", err)
 	}
 
-	if err := loadEnvFile(envFilePath); err != nil {
+	if err := loadEnvFile(envFilePath, map[string]bool{}); err != nil {
 		t.Fatalf("loadEnvFile failed: %v", err)
 	}
 
@@ -107,10 +107,10 @@ func TestLoadEnv(t *testing.T) {
 		t.Errorf("expected 'gssh', got '%s'", val)
 	}
 
-	// Order of precedence: custom env, .env, ~/.gssh/.env (since later overrides earlier)
-	// Actually envFiles order: custom, .env, ~/.gssh/.env
-	// So gssh overrides local overrides custom
-	if val := os.Getenv("OVERRIDE"); val != "gssh" {
-		t.Errorf("expected 'gssh' for overridden value, got '%s'", val)
+	// Documented precedence (LoadEnv's doc comment and the skill docs):
+	// custom env file > cwd .env > ~/.gssh/.env. First file to set a key
+	// wins; custom.env is processed first, so it should win here.
+	if val := os.Getenv("OVERRIDE"); val != "custom" {
+		t.Errorf("expected 'custom' for overridden value (custom env file has highest priority), got '%s'", val)
 	}
 }

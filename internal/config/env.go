@@ -32,9 +32,14 @@ func LoadEnv(customEnvFile string) error {
 		}
 	}
 
-	// Load all env files (later files override earlier ones)
+	// Load all env files in priority order (custom, cwd, home). seen tracks
+	// which keys have already been set during this call so the first
+	// (highest-priority) file to touch a key wins, matching the documented
+	// priority above — loadEnvFile used to unconditionally overwrite, so the
+	// LAST file processed (lowest priority) actually won.
+	seen := map[string]bool{}
 	for _, envFile := range envFiles {
-		if err := loadEnvFile(envFile); err != nil {
+		if err := loadEnvFile(envFile, seen); err != nil {
 			return fmt.Errorf("failed to load env file %s: %w", envFile, err)
 		}
 	}
@@ -42,8 +47,10 @@ func LoadEnv(customEnvFile string) error {
 	return nil
 }
 
-// loadEnvFile loads variables from a specific .env file
-func loadEnvFile(filePath string) error {
+// loadEnvFile loads variables from a specific .env file. seen tracks keys
+// already set by a higher-priority file in this LoadEnv call; such keys are
+// left untouched so priority order is respected across files.
+func loadEnvFile(filePath string, seen map[string]bool) error {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return err
@@ -71,7 +78,10 @@ func loadEnvFile(filePath string) error {
 		// Remove quotes if present
 		value = strings.Trim(value, "\"'")
 
-		// Set environment variable
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		os.Setenv(key, value)
 	}
 
