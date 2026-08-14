@@ -40,13 +40,14 @@ type SyncWatch struct {
 }
 
 type Manager struct {
-	sessions    map[string]*ManagedSession
-	defaultID   string
-	mu          sync.RWMutex
-	forwards    map[string]*portforward.Forwarder
-	forwardMu   sync.RWMutex
-	syncWatches map[string]*SyncWatch
-	syncMu      sync.RWMutex
+	sessions     map[string]*ManagedSession
+	defaultID    string
+	mu           sync.RWMutex
+	forwards     map[string]*portforward.Forwarder
+	forwardMu    sync.RWMutex
+	syncWatches  map[string]*SyncWatch
+	syncMu       sync.RWMutex
+	syncWatchSeq int
 }
 
 type ManagedSession struct {
@@ -752,7 +753,11 @@ func (m *Manager) SyncWatch(sessionID, source, dest, name string, ignorePatterns
 
 	if name == "" {
 		m.syncMu.Lock()
-		name = fmt.Sprintf("sync_%d", len(m.syncWatches)+1)
+		// A monotonic counter (not len(m.syncWatches)) so a name can never be
+		// reused after an earlier watch with that name is stopped — the map
+		// length shrinks/reuses slots but this only ever goes up.
+		m.syncWatchSeq++
+		name = fmt.Sprintf("sync_%d", m.syncWatchSeq)
 		m.syncMu.Unlock()
 	}
 

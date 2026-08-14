@@ -77,3 +77,38 @@ func TestSyncWatchRecursesIntoSubdirectories(t *testing.T) {
 	}
 	t.Fatal("watchLoop never attempted a sync after a subdirectory change; recursive watch is not working")
 }
+
+// TestSyncWatchAutoNameNoCollisionAfterStop reproduces the exact scenario
+// the old len(m.syncWatches)-based auto-naming got wrong: SyncStop deletes
+// from the map immediately, so after watch #1 and #2 exist and #1 is
+// stopped, the map length is back to 1 and a new unnamed watch would be
+// named "sync_2" again — colliding with the still-active watch #2 and
+// spuriously failing with "already active". A monotonic counter never
+// reuses a number regardless of map churn.
+func TestSyncWatchAutoNameNoCollisionAfterStop(t *testing.T) {
+	m := NewManager()
+
+	w1, err := m.SyncWatch("", t.TempDir(), "/remote/1", "", nil)
+	if err != nil {
+		t.Fatalf("first SyncWatch failed: %v", err)
+	}
+	w2, err := m.SyncWatch("", t.TempDir(), "/remote/2", "", nil)
+	if err != nil {
+		t.Fatalf("second SyncWatch failed: %v", err)
+	}
+	defer m.SyncStop(w2.Name)
+
+	if err := m.SyncStop(w1.Name); err != nil {
+		t.Fatalf("SyncStop(%s) failed: %v", w1.Name, err)
+	}
+
+	w3, err := m.SyncWatch("", t.TempDir(), "/remote/3", "", nil)
+	if err != nil {
+		t.Fatalf("third SyncWatch failed after stopping the first: %v", err)
+	}
+	defer m.SyncStop(w3.Name)
+
+	if w3.Name == w2.Name {
+		t.Fatalf("auto-generated name %q collided with still-active watch %q", w3.Name, w2.Name)
+	}
+}
