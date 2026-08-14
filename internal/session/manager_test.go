@@ -3,9 +3,11 @@ package session
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +16,39 @@ import (
 
 	"golang.org/x/crypto/ssh"
 )
+
+// dummyServerKillLog records every "kill -9 <pid>" exec request the dummy
+// SSH server (below) receives, so tests can assert the exec-timeout path
+// actually sent a real kill instead of only relying on session.Signal
+// (which most real sshd implementations don't honor).
+var (
+	dummyServerKillLogMu sync.Mutex
+	dummyServerKillLog   []int
+)
+
+func resetDummyServerKillLog() {
+	dummyServerKillLogMu.Lock()
+	dummyServerKillLog = nil
+	dummyServerKillLogMu.Unlock()
+}
+
+func recordDummyServerKill(pid int) {
+	dummyServerKillLogMu.Lock()
+	dummyServerKillLog = append(dummyServerKillLog, pid)
+	dummyServerKillLogMu.Unlock()
+}
+
+func dummyServerKillsFor(pid int) int {
+	dummyServerKillLogMu.Lock()
+	defer dummyServerKillLogMu.Unlock()
+	n := 0
+	for _, p := range dummyServerKillLog {
+		if p == pid {
+			n++
+		}
+	}
+	return n
+}
 
 // generatePrivateKey generates a new RSA private key for testing
 func generatePrivateKey() (ssh.Signer, error) {
@@ -98,15 +133,40 @@ func startDummySSHServer(t *testing.T) (string, int, func()) {
 								if req.WantReply {
 									req.Reply(true, nil)
 								}
+
+								cmdLen := len(req.Payload)
+								cmd := ""
+								if cmdLen > 4 {
+									cmd = string(req.Payload[4:])
+								}
+
+								// The exec-timeout kill path (Manager.Exec, killRemoteProcess)
+								// opens a fresh session to run this — record it instead of
+								// simulating real work.
+								if strings.HasPrefix(cmd, "kill -9 ") {
+									var pid int
+									fmt.Sscanf(cmd, "kill -9 %d", &pid)
+									recordDummyServerKill(pid)
+									channel.SendRequest("exit-status", false, ssh.Marshal(struct{ uint32 }{0}))
+									return
+								}
+
+								// Manager.Exec wraps timeout-bounded commands as
+								// `/bin/sh -c "echo GSSH_EXEC_PID:$$; exec <cmd>"` so the
+								// timeout path has a real PID to kill. Echo a fake PID the
+								// same way a real shell would before "running" the command,
+								// so execSession's marker-line parsing has something real
+								// to parse in tests.
+								if strings.Contains(cmd, "echo "+execPIDMarker) {
+									channel.Write([]byte(fmt.Sprintf("%s4242\n", execPIDMarker)))
+								}
+
 								// Simply write something back and exit
 								channel.Write([]byte("mock output"))
 
 								// Wait a little bit to simulate some work or timeout testing
-								cmdLen := len(req.Payload)
-								if cmdLen > 4 && string(req.Payload[4:]) == "/bin/sh -c \"sleep 2\"" {
-									time.Sleep(2 * time.Second)
-								}
-								if cmdLen > 4 && string(req.Payload[4:]) == "sleep 2" {
+								if cmd == "/bin/sh -c \"sleep 2\"" || cmd == "sleep 2" ||
+									(strings.Contains(cmd, "echo "+execPIDMarker) && strings.Contains(cmd, "sleep 2")) {
 									time.Sleep(2 * time.Second)
 								}
 
@@ -513,9 +573,11 @@ func TestManagerExecSudoCommandNotDoubleWrapped(t *testing.T) {
 	}
 
 	// Command with pipe — needsShell() returns true, so Exec() wraps it in /bin/sh -c.
-	// execSudo must NOT wrap it a second time.
+	// execSudo must NOT wrap it a second time. timeout=0 so this stays focused on the
+	// sudo-wrapping shape and isn't affected by the separate PID-capture wrapper Exec
+	// adds for timeout>0 (see TestManagerExecTimeout).
 	cmd := "echo hello | grep hello"
-	_, _ = manager.Exec(sess.ID, cmd, 5, true, "sudopass", "", false, false, "", "", false)
+	_, _ = manager.Exec(sess.ID, cmd, 0, true, "sudopass", "", false, false, "", "", false)
 
 	select {
 	case actual := <-commands:
@@ -581,6 +643,7 @@ func TestManagerExecSuCommandShape(t *testing.T) {
 
 func TestManagerExecTimeout(t *testing.T) {
 	overrideHomeDir(t)
+	resetDummyServerKillLog()
 	host, port, cleanup := startDummySSHServer(t)
 	defer cleanup()
 
@@ -605,6 +668,20 @@ func TestManagerExecTimeout(t *testing.T) {
 
 	if res != nil && res.ExitCode != -1 {
 		t.Errorf("expected exit code -1 for timeout, got %d", res.ExitCode)
+	}
+
+	// The returned Stdout must not leak the internal PID marker line used
+	// to make the kill-on-timeout below possible.
+	if res != nil && strings.Contains(res.Stdout, execPIDMarker) {
+		t.Errorf("Stdout leaked the internal PID marker: %q", res.Stdout)
+	}
+
+	// session.Signal(SIGKILL) is a no-op against most real sshd — the actual
+	// kill happens via a fresh session running `kill -9 <pid>`, which the
+	// dummy server above records. Confirm it was actually sent, not just
+	// that the original session got signaled.
+	if n := dummyServerKillsFor(4242); n == 0 {
+		t.Error("expected a `kill -9 4242` to be sent to the remote process on timeout, none was recorded")
 	}
 
 	if elapsed >= 3*time.Second {

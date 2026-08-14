@@ -1,12 +1,14 @@
 package session
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,6 +90,35 @@ func needsShell(cmd string) bool {
 		return true
 	}
 	return false
+}
+
+// killRemoteProcess sends a best-effort `kill -9 pid` over a fresh session
+// on the same SSH connection. This is what actually terminates the remote
+// process on exec timeout — the SSH "signal" channel request session.Signal
+// relies on is unimplemented by most real sshd. Failures are logged, not
+// returned: this runs after the caller has already decided to report a
+// timeout, and a cleanup failure shouldn't change that result.
+func killRemoteProcess(sshConn *ssh.Client, pid int) {
+	if sshConn == nil || pid <= 0 {
+		return
+	}
+	killSession, err := sshConn.NewSession()
+	if err != nil {
+		log.Printf("[exec] failed to open cleanup session to kill pid %d: %v", pid, err)
+		return
+	}
+	defer killSession.Close()
+
+	doneCh := make(chan error, 1)
+	go func() { doneCh <- killSession.Run(fmt.Sprintf("kill -9 %d", pid)) }()
+	select {
+	case err := <-doneCh:
+		if err != nil {
+			log.Printf("[exec] kill -9 %d failed: %v", pid, err)
+		}
+	case <-time.After(5 * time.Second):
+		log.Printf("[exec] kill -9 %d timed out", pid)
+	}
 }
 
 func connectSession(ms *ManagedSession) (*client.SSHClient, error) {
@@ -389,16 +420,34 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 		cmdToRun = fullCmd
 	}
 
-	return m.execSession(session, cmdToRun, timeout, command, ms)
+	if timeout > 0 {
+		// A bare SSH "signal" channel request is a no-op against most real
+		// sshd implementations, so Signal(SIGKILL) below often does not
+		// actually kill the remote process. Wrap the command so the
+		// wrapping shell prints its PID (which `exec` preserves onto the
+		// real command) before replacing itself — giving the timeout path
+		// a real PID it can `kill -9` via a fresh session. execSessionTimeout
+		// unwraps this marker before returning output to the caller.
+		cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo %s$$; exec %s", execPIDMarker, cmdToRun))
+	}
+
+	return m.execSession(session, cmdToRun, timeout, command, ms, sshConn)
 }
 
-func (m *Manager) execSession(session *ssh.Session, cmdToRun string, timeout int, originalCommand string, ms *ManagedSession) (*protocol.ExecResult, error) {
+// execPIDMarker prefixes the PID line printed by the timeout-bounded
+// wrapper in Exec so execSession can find and strip it from stdout.
+const execPIDMarker = "GSSH_EXEC_PID:"
+
+func (m *Manager) execSession(session *ssh.Session, cmdToRun string, timeout int, originalCommand string, ms *ManagedSession, sshConn *ssh.Client) (*protocol.ExecResult, error) {
 	type result struct {
 		stdoutBuf []byte
 		stderrBuf []byte
 		exitErr   error
 	}
 	done := make(chan result, 1)
+	// Buffered so the goroutine below never blocks sending the PID even if
+	// the timeout branch doesn't end up reading it (command finished first).
+	pidCh := make(chan int, 1)
 
 	go func() {
 		stdout, err := session.StdoutPipe()
@@ -417,7 +466,25 @@ func (m *Manager) execSession(session *ssh.Session, cmdToRun string, timeout int
 			return
 		}
 
-		stdoutBuf, _ := io.ReadAll(stdout)
+		var stdoutBuf []byte
+		if timeout > 0 {
+			// The marker line is printed by `echo` before the wrapping
+			// shell execs into the real command, so it arrives almost
+			// immediately regardless of how long the command itself runs.
+			reader := bufio.NewReader(stdout)
+			if line, readErr := reader.ReadString('\n'); readErr == nil {
+				if pid, parseErr := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, execPIDMarker))); parseErr == nil {
+					select {
+					case pidCh <- pid:
+					default:
+					}
+				}
+			}
+			rest, _ := io.ReadAll(reader)
+			stdoutBuf = rest
+		} else {
+			stdoutBuf, _ = io.ReadAll(stdout)
+		}
 		stderrBuf, _ := io.ReadAll(stderr)
 		err = session.Wait()
 		done <- result{stdoutBuf, stderrBuf, err}
@@ -432,6 +499,15 @@ func (m *Manager) execSession(session *ssh.Session, cmdToRun string, timeout int
 		case <-timer.C:
 			session.Signal(ssh.SIGKILL)
 			session.Close()
+			// The PID line is printed before the wrapping shell execs into
+			// the real command, so it's normally already buffered by the
+			// time we get here; this bound just guards against an unlucky
+			// interleaving rather than expecting a real wait.
+			select {
+			case pid := <-pidCh:
+				killRemoteProcess(sshConn, pid)
+			case <-time.After(2 * time.Second):
+			}
 			<-done
 			if ms != nil {
 				ms.mu.Lock()
