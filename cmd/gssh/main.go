@@ -318,7 +318,12 @@ func parseInterspersed(fs *flag.FlagSet, args []string) {
 			flagArgs = append(flagArgs, args[i])
 		}
 	}
-	fs.Parse(append(flagArgs, posArgs...))
+	if err := fs.Parse(append(flagArgs, posArgs...)); err == flag.ErrHelp {
+		// fs.Parse already printed the flag usage; exit cleanly instead of
+		// falling through to the command logic with empty/partial args,
+		// which previously produced a confusing spurious error.
+		os.Exit(0)
+	}
 }
 
 func resolveSavedSessionID(id string) (string, error) {
@@ -855,8 +860,31 @@ func handleSCP(args []string, socketPath string) error {
 		return fmt.Errorf("must specify -put or -get")
 	}
 
+	// The daemon is a long-running background process with its own cwd,
+	// unrelated to the caller's shell. Resolve the local-side path here
+	// before it crosses the RPC boundary, or relative paths resolve
+	// against the daemon's cwd instead of the caller's.
+	if *isUpload {
+		abs, err := filepath.Abs(source)
+		if err != nil {
+			return fmt.Errorf("failed to resolve local path %q: %w", source, err)
+		}
+		source = abs
+	} else {
+		abs, err := filepath.Abs(dest)
+		if err != nil {
+			return fmt.Errorf("failed to resolve local path %q: %w", dest, err)
+		}
+		dest = abs
+	}
+
+	resolvedID, err := resolveSavedSessionID(*sessionID)
+	if err != nil {
+		return err
+	}
+
 	params := protocol.SCPParams{
-		SessionID: *sessionID,
+		SessionID: resolvedID,
 		Source:    source,
 		Dest:      dest,
 		IsUpload:  *isUpload,
@@ -907,6 +935,20 @@ func handleSync(args []string, socketPath string) error {
 	localDir := fs.Arg(0)
 	remoteDir := fs.Arg(1)
 
+	// The daemon is a long-running background process with its own cwd,
+	// unrelated to the caller's shell, so relative paths must be resolved
+	// here before crossing the RPC boundary.
+	absLocalDir, err := filepath.Abs(localDir)
+	if err != nil {
+		return fmt.Errorf("failed to resolve local path %q: %w", localDir, err)
+	}
+	localDir = absLocalDir
+
+	resolvedID, err := resolveSavedSessionID(*sessionID)
+	if err != nil {
+		return err
+	}
+
 	var ignorePatterns []string
 	ignoreFilePath := *ignoreFile
 	if ignoreFilePath == "" {
@@ -925,7 +967,7 @@ func handleSync(args []string, socketPath string) error {
 
 	if *name != "" {
 		params := protocol.SyncWatchParams{
-			SessionID:      *sessionID,
+			SessionID:      resolvedID,
 			Source:         localDir,
 			Dest:           remoteDir,
 			Name:           *name,
@@ -947,7 +989,7 @@ func handleSync(args []string, socketPath string) error {
 	}
 
 	params := protocol.SyncParams{
-		SessionID:      *sessionID,
+		SessionID:      resolvedID,
 		Source:         localDir,
 		Dest:           remoteDir,
 		IgnorePatterns: ignorePatterns,
