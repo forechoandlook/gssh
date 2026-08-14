@@ -502,7 +502,7 @@ func (m *Manager) GetDefaultID() string {
 }
 
 func (m *Manager) AddForward(sessionID, forwardType string, localPort, remotePort int) (*protocol.Forward, error) {
-	_, sshClient, err := m.getSessionClient(sessionID)
+	ms, sshClient, err := m.getSessionClient(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -521,20 +521,11 @@ func (m *Manager) AddForward(sessionID, forwardType string, localPort, remotePor
 
 	m.forwardMu.Lock()
 	m.forwards[id] = forwarder
-
-	m.mu.RLock()
-	var ms *ManagedSession
-	if sessionID != "" {
-		ms = m.sessions[sessionID]
-	} else if m.defaultID != "" {
-		ms = m.sessions[m.defaultID]
-	}
 	if ms != nil {
 		ms.mu.Lock()
 		ms.Forwards[id] = forwarder
 		ms.mu.Unlock()
 	}
-	m.mu.RUnlock()
 	m.forwardMu.Unlock()
 
 	return &protocol.Forward{
