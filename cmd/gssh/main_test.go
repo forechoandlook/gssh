@@ -464,6 +464,77 @@ func TestHandleReconnect(t *testing.T) {
 	}
 }
 
+func TestResolveExecInputSSHHeredoc(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	if err := fs.Parse([]string{"cat > /tmp/claude-edge"}); err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\necho hello\n"
+	command, stdin, err := resolveExecInput(fs, false, "", strings.NewReader(body), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command != "cat > /tmp/claude-edge" {
+		t.Fatalf("command = %q", command)
+	}
+	if string(stdin) != body {
+		t.Fatalf("stdin = %q, want heredoc body", stdin)
+	}
+}
+
+func TestResolveExecInputImplicitScript(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	script := "cat > /tmp/claude-edge << 'EOF'\nhello\nEOF\n"
+	command, stdin, err := resolveExecInput(fs, false, "", strings.NewReader(script), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command != script {
+		t.Fatalf("command = %q, want full script", command)
+	}
+	if stdin != nil {
+		t.Fatalf("stdin should be unused when the script is the command, got %q", stdin)
+	}
+}
+
+func TestResolveExecInputFlagStdinNotForwarded(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	script := "cd /srv/app\nmake deploy\n"
+	command, stdin, err := resolveExecInput(fs, true, "", strings.NewReader(script), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command != script {
+		t.Fatalf("command = %q", command)
+	}
+	if stdin != nil {
+		t.Fatalf("explicit --stdin must not also forward stdin, got %q", stdin)
+	}
+}
+
+func TestResolveExecInputTTYDoesNotReadStdin(t *testing.T) {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	if err := fs.Parse([]string{"ls", "-la"}); err != nil {
+		t.Fatal(err)
+	}
+	command, stdin, err := resolveExecInput(fs, false, "", strings.NewReader("should not be read"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command != "ls -la" {
+		t.Fatalf("command = %q", command)
+	}
+	if stdin != nil {
+		t.Fatalf("TTY stdin must not be forwarded, got %q", stdin)
+	}
+}
+
 func TestCommandInputAndTmuxPasteCommand(t *testing.T) {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	fs.String("unused", "", "")

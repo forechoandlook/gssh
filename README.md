@@ -99,6 +99,18 @@ gssh exec --su --su-password "password" "whoami"
 
 # 等待 sync 完成后执行
 gssh exec --wait-sync myapp "bash deploy.sh"
+
+# 与 ssh host 'cat > /tmp/app.sh' << 'EOF' 相同：命令走参数，heredoc 转发给远端 stdin
+gssh exec 'cat > /tmp/app.sh' << 'EOF'
+#!/bin/sh
+echo hello
+EOF
+
+# 无命令参数时，整段 stdin 当作远端脚本
+gssh exec << 'EOF'
+cd /srv/app
+make deploy
+EOF
 ```
 
 ### 文件同步（Sync）
@@ -283,12 +295,31 @@ gssh update
 | `--su-user`   | 切换到指定用户（默认：root）             |
 | `--su-login`  | su login shell（su -）                   |
 | `--wait-sync name` | 等待指定 sync 任务完成后执行        |
-| `--stdin` | 从标准输入读取完整命令，保留换行和缩进 |
+| `--stdin` | 从标准输入读取**命令本身**（不是远端进程的 stdin） |
 | `--file path` | 从文件读取完整命令，保留换行和缩进 |
 
-多行脚本建议通过 stdin 或文件传入，避免本地 shell 改写换行：
+`gssh exec` 对命令行和 stdin 的处理与 OpenSSH 对齐：
+
+- 有命令参数、且本地 stdin 不是 TTY 时，stdin 原样转发给远端进程（`ssh host 'cat > file' << 'EOF'`）
+- 没有命令参数、stdin 不是 TTY 时，整段输入当作要执行的脚本
+- `--stdin` / `--file` 仍表示「命令来自 stdin/文件」，此时不再二次转发 stdin
+- 命令若以 `-` 开头，写成 `gssh exec -- --sudo -t`，避免被当成 flag
+- 单次 exec（含转发的 stdin）上限 32MB；更大的文件用 `scp` / `sync`
 
 ```bash
+# 与 ssh host 'cat > /tmp/app.sh' << 'EOF' 相同
+gssh exec -s prod 'cat > /tmp/app.sh' << 'EOF'
+#!/bin/sh
+echo hello
+EOF
+
+# 整段多行脚本作为远端命令
+gssh exec -s prod << 'EOF'
+cd /srv/app
+make test
+make deploy
+EOF
+
 printf 'cd /srv/app\nmake test\nmake deploy\n' | gssh exec -s prod --stdin
 gssh exec -s prod --file ./deploy.sh
 ```
@@ -358,7 +389,6 @@ gssh send -s prod --tmux deploy:0.1 --no-enter "partial command"
 
 ### Sudo / Su 限制
 
-- **密码不能包含单引号**：`--sudo-password` / `--su-password` 中包含单引号会破坏 shell 语法
 - **交互式命令不支持**：`sudo vim`、`sudo less` 等需要 TTY 的命令不支持
 - **su PAM 限制**：某些严格 PAM 配置的系统可能要求 su 必须在 TTY 中运行
 
@@ -366,6 +396,7 @@ gssh send -s prod --tmux deploy:0.1 --no-enter "partial command"
 
 - **不支持交互式命令**：vim、less、top、nano 等需要终端的交互式程序无法使用
 - **密码暴露**：密码通过命令行传递，在 `ps aux` 等命令中可能可见，请在安全的系统中使用
+- **stdin 大小**：exec RPC 上限 32MB（含命令和转发的 stdin）
 
 ## 实战例子
 

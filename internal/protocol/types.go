@@ -74,6 +74,11 @@ type ReconnectParams struct {
 	SessionID string `json:"session_id"`
 }
 
+// MaxRPCMessageSize is the largest JSON-RPC request the daemon will accept.
+// It has to fit an exec command plus optional stdin (the ssh
+// `cmd << 'EOF'` pattern), including JSON/base64 overhead.
+const MaxRPCMessageSize = 32 << 20
+
 type ExecParams struct {
 	SessionID    string `json:"session_id,omitempty"`
 	Command      string `json:"command"`
@@ -87,6 +92,9 @@ type ExecParams struct {
 	SuUser       string `json:"su_user,omitempty"`
 	SuLogin      bool   `json:"su_login,omitempty"`
 	WaitSync     string `json:"wait_sync,omitempty"`
+	// Stdin is forwarded to the remote command, matching OpenSSH.
+	// encoding/json marshals []byte as base64.
+	Stdin []byte `json:"stdin,omitempty"`
 }
 
 type ForwardParams struct {

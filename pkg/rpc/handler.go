@@ -114,7 +114,7 @@ func (h *Handler) Handle(data []byte) ([]byte, error) {
 				return h.errorResponse(req.ID, -32000, werr.Error())
 			}
 		}
-		result, err = h.manager.Exec(params.SessionID, params.Command, params.Timeout, params.Sudo, params.SudoPassword, params.SudoUser, params.SudoLogin, params.Su, params.SuPassword, params.SuUser, params.SuLogin)
+		result, err = h.manager.ExecWithStdin(params.SessionID, params.Command, params.Timeout, params.Sudo, params.SudoPassword, params.SudoUser, params.SudoLogin, params.Su, params.SuPassword, params.SuUser, params.SuLogin, params.Stdin)
 
 	case "list":
 		result = h.manager.List()
@@ -246,9 +246,8 @@ func serve(manager *session.Manager, listener net.Listener) error {
 func handleConnection(conn net.Conn, handler *Handler) {
 	defer conn.Close()
 
-	const maxMsgSize = 1024 * 1024
 	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, maxMsgSize), maxMsgSize)
+	scanner.Buffer(make([]byte, 64*1024), protocol.MaxRPCMessageSize)
 
 	for scanner.Scan() {
 		data := scanner.Bytes()

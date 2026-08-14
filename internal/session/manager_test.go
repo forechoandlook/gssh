@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -235,6 +236,29 @@ func TestManagerListForwards(t *testing.T) {
 	forwards := manager.ListForwards()
 	if len(forwards) != 0 {
 		t.Errorf("expected 0 forwards, got %d", len(forwards))
+	}
+}
+
+func TestPosixShellQuote(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"", "''"},
+		{"whoami", "'whoami'"},
+		{"it's", "'it'\"'\"'s'"},
+		{"cat > /tmp/f << 'EOF'\nhello\nEOF\n", "'cat > /tmp/f << '\"'\"'EOF'\"'\"'\nhello\nEOF\n'"},
+	}
+	for _, tc := range tests {
+		if got := posixShellQuote(tc.in); got != tc.want {
+			t.Errorf("posixShellQuote(%q) = %q; want %q", tc.in, got, tc.want)
+		}
+	}
+	quoted := posixShellQuote("line1\nline2")
+	if strings.Contains(quoted, `\n`) {
+		t.Errorf("posixShellQuote must keep real newlines, got %q", quoted)
+	}
+	if !strings.Contains(quoted, "line1\nline2") {
+		t.Errorf("posixShellQuote lost newlines: %q", quoted)
 	}
 }
 
@@ -558,6 +582,149 @@ func startCapturingSSHServer(t *testing.T) (string, int, <-chan string, func()) 
 	return host, port, cmdChan, func() { listener.Close() }
 }
 
+type capturedExec struct {
+	Cmd   string
+	Stdin []byte
+}
+
+// startIOCapturingSSHServer records both the exec payload and the bytes
+// written to the session channel (remote stdin).
+func startIOCapturingSSHServer(t *testing.T) (string, int, <-chan capturedExec, func()) {
+	t.Helper()
+
+	config := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == "testuser" && string(pass) == "testpass" {
+				return nil, nil
+			}
+			return nil, ssh.ErrNoAuth
+		},
+	}
+	signer, err := generatePrivateKey()
+	if err != nil {
+		t.Fatalf("generatePrivateKey: %v", err)
+	}
+	config.AddHostKey(signer)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	host, portStr, _ := net.SplitHostPort(listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	execs := make(chan capturedExec, 20)
+
+	go func() {
+		for {
+			nConn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				serverConn, chans, reqs, err := ssh.NewServerConn(nConn, config)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for newChannel := range chans {
+					if newChannel.ChannelType() != "session" {
+						newChannel.Reject(ssh.UnknownChannelType, "unknown")
+						continue
+					}
+					channel, requests, err := newChannel.Accept()
+					if err != nil {
+						continue
+					}
+					go func() {
+						defer channel.Close()
+						for req := range requests {
+							if req.Type == "exec" {
+								if req.WantReply {
+									req.Reply(true, nil)
+								}
+								cmd := ""
+								if len(req.Payload) > 4 {
+									cmd = string(req.Payload[4:])
+								}
+								stdin, _ := io.ReadAll(channel)
+								execs <- capturedExec{Cmd: cmd, Stdin: stdin}
+								channel.Write([]byte("output"))
+								channel.SendRequest("exit-status", false, ssh.Marshal(struct{ uint32 }{0}))
+								return
+							}
+							if req.WantReply {
+								req.Reply(false, nil)
+							}
+						}
+					}()
+				}
+				_ = serverConn
+			}()
+		}
+	}()
+
+	return host, port, execs, func() { listener.Close() }
+}
+
+func TestManagerExecSendsMultilineCommandUnescaped(t *testing.T) {
+	overrideHomeDir(t)
+	host, port, execs, cleanup := startIOCapturingSSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	cmd := "cat > /tmp/claude-edge << 'EOF'\npackage main\n\nfunc main() {}\nEOF\n"
+	if _, err := manager.Exec(sess.ID, cmd, 0, false, "", "", false, false, "", "", false); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+
+	select {
+	case got := <-execs:
+		if got.Cmd != cmd {
+			t.Fatalf("remote command was re-escaped\n got: %q\nwant: %q", got.Cmd, cmd)
+		}
+		if strings.Contains(got.Cmd, `\n`) {
+			t.Fatalf("newlines were converted to \\n escapes: %q", got.Cmd)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no command captured within 5s")
+	}
+}
+
+func TestManagerExecForwardsStdin(t *testing.T) {
+	overrideHomeDir(t)
+	host, port, execs, cleanup := startIOCapturingSSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	cmd := "cat > /tmp/claude-edge"
+	body := []byte("#!/bin/sh\necho hello\n")
+	if _, err := manager.ExecWithStdin(sess.ID, cmd, 0, false, "", "", false, false, "", "", false, body); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+
+	select {
+	case got := <-execs:
+		if got.Cmd != cmd {
+			t.Fatalf("got command %q, want %q", got.Cmd, cmd)
+		}
+		if string(got.Stdin) != string(body) {
+			t.Fatalf("got stdin %q, want %q", got.Stdin, body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no command captured within 5s")
+	}
+}
+
 // TestManagerExecSudoCommandNotDoubleWrapped verifies that a command requiring
 // shell wrapping is wrapped exactly once before being passed to sudo, not twice.
 // The old execSudo re-ran needsShell() on an already-wrapped command and wrapped again.
@@ -581,13 +748,46 @@ func TestManagerExecSudoCommandNotDoubleWrapped(t *testing.T) {
 
 	select {
 	case actual := <-commands:
-		// With password, expected shape:
-		//   /bin/sh -c "echo 'sudopass' | sudo -S /bin/sh -c \"echo hello | grep hello\""
-		// That is exactly 2 occurrences of "/bin/sh -c".
-		// The old bug produced 3 (an extra layer from the re-wrap in execSudo).
+		// Password is fed by the user's login shell (sshd $SHELL -c), so the
+		// payload is: echo 'sudopass' | sudo -S /bin/sh -c 'echo hello | grep hello'
+		// Exactly one /bin/sh -c. The old bug produced 3 (re-wrap in execSudo
+		// plus Go %q wrapping).
 		count := strings.Count(actual, "/bin/sh -c")
 		if count > 2 {
 			t.Errorf("command was double-wrapped: found %d '/bin/sh -c' occurrences, want ≤ 2\ngot: %s", count, actual)
+		}
+		if !strings.Contains(actual, "sudo -S") {
+			t.Errorf("expected sudo -S in command, got: %s", actual)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no command captured within 5s")
+	}
+}
+
+func TestManagerExecSudoPreservesHeredoc(t *testing.T) {
+	overrideHomeDir(t)
+	host, port, commands, cleanup := startCapturingSSHServer(t)
+	defer cleanup()
+
+	manager := NewManager()
+	sess, err := manager.Connect("testuser", host, port, "testpass", "")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	cmd := "cat > /tmp/f << 'EOF'\nhello\nEOF\n"
+	_, _ = manager.Exec(sess.ID, cmd, 0, true, "sudopass", "", false, false, "", "", false)
+
+	select {
+	case actual := <-commands:
+		if strings.Contains(actual, `\n`) {
+			t.Fatalf("sudo wrapping used Go %%q escapes: %q", actual)
+		}
+		if !strings.Contains(actual, "hello\nEOF") {
+			t.Fatalf("heredoc newlines lost: %q", actual)
+		}
+		if !strings.Contains(actual, "sudo -S /bin/sh -c") {
+			t.Fatalf("expected sudo to run sh -c, got: %s", actual)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no command captured within 5s")

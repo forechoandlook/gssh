@@ -20,9 +20,17 @@ skill/gssh/      - use-gssh skill，供 AI agent 使用
 
 **新增 exec 参数**：需要同步改 4 个地方：
 1. `internal/protocol/types.go` - ExecParams 结构体加字段
-2. `internal/session/manager.go` - execSession 通过 Exec 调用
+2. `internal/session/manager.go` - execSession 通过 Exec / ExecWithStdin 调用
 3. `pkg/rpc/handler.go` - 透传新字段
 4. `cmd/gssh/main.go` - handleExec 加 flag + 环境变量 fallback
+
+**exec 与 OpenSSH 对齐**：
+- 有命令参数且 stdin 非 TTY：stdin 转发给远端进程（`gssh exec 'cat > f' << 'EOF'`）
+- 无命令参数且 stdin 非 TTY：整段当作远端脚本
+- `--stdin` / `--file`：读取的是命令本身，不再二次转发
+- 默认路径把命令原样交给 sshd（`$SHELL -c`）；不要用 Go `%q` 再包一层
+- sudo/su 用 POSIX 单引号包 `/bin/sh -c`；`ExecParams.Stdin` 走 JSON base64
+- 单次 RPC 上限 `protocol.MaxRPCMessageSize`（32MB）
 
 **环境变量 fallback 约定**：
 - `GSSH_SUDO_PASSWORD` → `--sudo-password`

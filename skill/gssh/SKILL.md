@@ -2,7 +2,7 @@
 name: use-gssh
 description: "Manage SSH sessions with gssh CLI for agents"
 allowed-tools: Read, Write, Glob, Grep, Bash
-version: 3.1.0
+version: 3.2.0
 ---
 完全非交互、纯脚本化。所有密码和参数通过命令行或环境变量传递。
 
@@ -62,9 +62,23 @@ gssh exec --su --su-login "whoami"       # su - login shell
 # 等待 sync 完成后执行
 gssh exec --wait-sync myapp "bash deploy.sh"
 
-# 多行命令：原样从 stdin 或文件传入
+# 与 ssh host 'cat > /tmp/file' << 'EOF' 相同：命令是 cat，heredoc 是远端 stdin
+gssh exec -s prod 'cat > /tmp/file' << 'EOF'
+content
+EOF
+
+# 多行脚本：整段当作远端命令（无命令参数时自动从 stdin 读取）
+gssh exec -s prod << 'EOF'
+cd /srv/app
+make test
+make deploy
+EOF
+
 printf 'cd /srv/app\nmake test\nmake deploy\n' | gssh exec -s prod --stdin
 gssh exec -s prod --file ./deploy.sh
+
+# 命令以 - 开头时用 -- 结束 flag
+gssh exec -- --flag-like-binary --help
 ```
 
 ## 向远端 tmux 透传文本
@@ -158,7 +172,7 @@ gssh workflow logs deploy
 
 ## 限制
 
-- **密码不能含单引号**：`--sudo-password` / `--su-password` 含 `'` 会破坏 shell 语法，用 .env 文件替代
 - **su PAM 限制**：部分系统（Ubuntu 22.04+）要求 su 必须在 TTY 中运行，报 `su: must be run from a terminal` 时改用 sudo
 - **不支持交互式命令**：vim、top、less 等需要 TTY 的命令不可用
 - **超时**：`-t` 触发后远端进程被 SIGKILL，连接立即可用
+- **stdin 大小**：单次 exec（含转发的 stdin）上限 32MB，更大的文件用 `scp` / `sync`

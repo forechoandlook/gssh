@@ -213,6 +213,9 @@ func sendRequest(socketPath, method string, params interface{}) ([]byte, error) 
 	}
 
 	reqData = append(reqData, '\n')
+	if len(reqData) > protocol.MaxRPCMessageSize {
+		return nil, fmt.Errorf("request too large (%d bytes, max %d); write big files with scp/sync instead of stdin", len(reqData), protocol.MaxRPCMessageSize)
+	}
 
 	_, err = conn.Write(reqData)
 	if err != nil {
@@ -316,7 +319,13 @@ func parseInterspersed(fs *flag.FlagSet, args []string) {
 			flagArgs = append(flagArgs, args[i])
 		}
 	}
-	if err := fs.Parse(append(flagArgs, posArgs...)); err == flag.ErrHelp {
+	// Re-insert "--" so flag.Parse does not treat positional tokens that
+	// look like flags (gssh exec -- --sudo -t) as real options.
+	parseArgs := flagArgs
+	if len(posArgs) > 0 {
+		parseArgs = append(append(flagArgs, "--"), posArgs...)
+	}
+	if err := fs.Parse(parseArgs); err == flag.ErrHelp {
 		// fs.Parse already printed the flag usage; exit cleanly instead of
 		// falling through to the command logic with empty/partial args,
 		// which previously produced a confusing spurious error.
@@ -363,6 +372,60 @@ func commandInput(fs *flag.FlagSet, fromStdin bool, filePath string) (string, er
 		return "", fmt.Errorf("command required")
 	}
 	return strings.Join(fs.Args(), " "), nil
+}
+
+// resolveExecInput matches OpenSSH's split between the remote command and
+// the bytes fed to that command's stdin:
+//
+//	gssh exec 'cat > /tmp/f' << 'EOF'   → command from args, heredoc on stdin
+//	gssh exec --stdin << 'EOF'          → whole script is the command
+//	gssh exec << 'EOF'                  → same, when no args are given
+func resolveExecInput(fs *flag.FlagSet, fromStdin bool, filePath string, stdin io.Reader, stdinIsTTY bool) (string, []byte, error) {
+	if fromStdin && filePath != "" {
+		return "", nil, fmt.Errorf("use only one of --stdin or --file")
+	}
+	if fromStdin {
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to read command from stdin: %w", err)
+		}
+		if len(data) == 0 {
+			return "", nil, fmt.Errorf("empty command from stdin")
+		}
+		return string(data), nil, nil
+	}
+	if filePath != "" {
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to read command file: %w", err)
+		}
+		if len(data) == 0 {
+			return "", nil, fmt.Errorf("empty command file")
+		}
+		return string(data), nil, nil
+	}
+	if fs.NArg() >= 1 {
+		command := strings.Join(fs.Args(), " ")
+		if stdinIsTTY {
+			return command, nil, nil
+		}
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to read stdin: %w", err)
+		}
+		return command, data, nil
+	}
+	if !stdinIsTTY {
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to read command from stdin: %w", err)
+		}
+		if len(data) == 0 {
+			return "", nil, fmt.Errorf("command required")
+		}
+		return string(data), nil, nil
+	}
+	return "", nil, fmt.Errorf("command required")
 }
 
 func handleConnect(args []string, socketPath string) error {
@@ -519,7 +582,7 @@ func handleExec(args []string, socketPath string) error {
 
 	parseInterspersed(fs, args)
 
-	command, err := commandInput(fs, *fromStdin, *commandFile)
+	command, stdinData, err := resolveExecInput(fs, *fromStdin, *commandFile, os.Stdin, term.IsTerminal(int(os.Stdin.Fd())))
 	if err != nil {
 		return err
 	}
@@ -569,6 +632,7 @@ func handleExec(args []string, socketPath string) error {
 		SuUser:       *suUser,
 		SuLogin:      *suLogin,
 		WaitSync:     *waitSync,
+		Stdin:        stdinData,
 	}
 
 	result, err := sendRequest(socketPath, "exec", params)
@@ -1436,6 +1500,7 @@ Usage:
   gssh remove [session_id]                             # permanently remove it from daemon
   gssh reconnect [session_id]
   gssh exec [-s session_id|saved_alias] [--stdin | --file command.sh] [--sudo] [--wait-sync name] "command"
+             # non-TTY stdin is forwarded to the remote command (ssh-compatible)
   gssh send [-s session_id|saved_alias] [--tmux pane] [--stdin | --file commands.sh] [--no-enter] "command"
   gssh list
   gssh use <session_id> [--save <alias>]
@@ -1492,7 +1557,8 @@ Options:
   --save <alias>       Save session as alias (for use command)
   --list               List saved session aliases (for use command)
   --forget <alias>     Remove saved alias (for use command)
-  --stdin              Read command/text from standard input without changing newlines
+  --stdin              Read the remote command from stdin (not forwarded as process stdin)
+                       Without --stdin/--file, a non-TTY stdin is forwarded like OpenSSH
   --file path          Read command/text from a file without changing newlines
   --tmux target        Paste text into a remote tmux pane/window (send command)
   --no-enter           Do not send Enter after a tmux paste (send command)
@@ -1514,7 +1580,16 @@ Examples:
   gssh use prod                         # Use saved alias
   gssh use --list                       # Show all saved aliases
   gssh exec "ls -la"
+  gssh exec -s prod 'cat > /tmp/app.sh' << 'EOF'
+  #!/bin/sh
+  echo hello
+  EOF
+  gssh exec << 'EOF'
+  cd /srv/app
+  make deploy
+  EOF
   printf 'cd /srv/app\nmake deploy\n' | gssh exec -s prod --stdin
+  gssh exec -- --flag-like-binary --help
   gssh send -s prod --tmux deploy:0.1 --file deploy-commands.sh
   gssh exec --sudo --sudo-password 1234 "ls /root/"
   gssh forward -l 8080 -r 80

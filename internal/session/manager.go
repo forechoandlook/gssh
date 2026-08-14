@@ -2,6 +2,7 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -91,6 +92,14 @@ func needsShell(cmd string) bool {
 		return true
 	}
 	return false
+}
+
+// posixShellQuote quotes s for POSIX sh single-quoted strings.
+// Newlines and every metacharacter except ' are preserved literally,
+// unlike Go's %q which emits `\n` and other escapes that /bin/sh -c
+// does not interpret inside double quotes.
+func posixShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
 // killRemoteProcess sends a best-effort `kill -9 pid` over a fresh session
@@ -367,6 +376,14 @@ func (m *Manager) getSessionClient(sessionID string) (*ManagedSession, *ssh.Clie
 }
 
 func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPassword string, sudoUser string, sudoLogin bool, su bool, suPassword string, suUser string, suLogin bool) (*protocol.ExecResult, error) {
+	return m.ExecWithStdin(sessionID, command, timeout, sudo, sudoPassword, sudoUser, sudoLogin, su, suPassword, suUser, suLogin, nil)
+}
+
+// ExecWithStdin is Exec plus optional stdin forwarded to the remote command.
+// sshd already runs the exec payload with `$SHELL -c`, so the default path
+// sends the command unchanged — wrapping with Go's %q would turn heredoc
+// newlines into literal `\n` and break `cat > file << EOF`.
+func (m *Manager) ExecWithStdin(sessionID, command string, timeout int, sudo bool, sudoPassword string, sudoUser string, sudoLogin bool, su bool, suPassword string, suUser string, suLogin bool, stdin []byte) (*protocol.ExecResult, error) {
 	ms, sshConn, err := m.getSessionClient(sessionID)
 	if err != nil {
 		return nil, err
@@ -382,24 +399,23 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 	}
 	defer session.Close()
 
-	fullCmd := command
-	if needsShell(command) {
-		fullCmd = fmt.Sprintf("/bin/sh -c %q", command)
-	}
-
 	var cmdToRun string
 	switch {
 	case sudo:
+		// sudo does not invoke a shell, so redirections/pipes in the user
+		// command must run under `sh -c`. Quote with POSIX singles so
+		// multiline scripts and heredocs stay intact.
 		sudoBase := "sudo"
 		if sudoLogin {
 			sudoBase = "sudo -i"
 		} else if sudoUser != "" {
 			sudoBase = fmt.Sprintf("sudo -u %s", sudoUser)
 		}
+		userCmd := "/bin/sh -c " + posixShellQuote(command)
 		if sudoPassword != "" {
-			cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo '%s' | %s -S %s", sudoPassword, sudoBase, fullCmd))
+			cmdToRun = "echo " + posixShellQuote(sudoPassword) + " | " + sudoBase + " -S " + userCmd
 		} else {
-			cmdToRun = fmt.Sprintf("%s %s", sudoBase, fullCmd)
+			cmdToRun = sudoBase + " " + userCmd
 		}
 	case su:
 		user := suUser
@@ -412,13 +428,14 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 		} else {
 			suBase = fmt.Sprintf("su %s", user)
 		}
+		quoted := posixShellQuote(command)
 		if suPassword != "" {
-			cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo '%s' | %s -c %q", suPassword, suBase, fullCmd))
+			cmdToRun = "echo " + posixShellQuote(suPassword) + " | " + suBase + " -c " + quoted
 		} else {
-			cmdToRun = fmt.Sprintf("%s -c %q", suBase, fullCmd)
+			cmdToRun = suBase + " -c " + quoted
 		}
 	default:
-		cmdToRun = fullCmd
+		cmdToRun = command
 	}
 
 	if timeout > 0 {
@@ -429,17 +446,17 @@ func (m *Manager) Exec(sessionID, command string, timeout int, sudo bool, sudoPa
 		// real command) before replacing itself — giving the timeout path
 		// a real PID it can `kill -9` via a fresh session. execSessionTimeout
 		// unwraps this marker before returning output to the caller.
-		cmdToRun = fmt.Sprintf("/bin/sh -c %q", fmt.Sprintf("echo %s$$; exec %s", execPIDMarker, cmdToRun))
+		cmdToRun = "/bin/sh -c " + posixShellQuote(fmt.Sprintf("echo %s$$; exec %s", execPIDMarker, cmdToRun))
 	}
 
-	return m.execSession(session, cmdToRun, timeout, command, ms, sshConn)
+	return m.execSession(session, cmdToRun, timeout, command, ms, sshConn, stdin)
 }
 
 // execPIDMarker prefixes the PID line printed by the timeout-bounded
 // wrapper in Exec so execSession can find and strip it from stdout.
 const execPIDMarker = "GSSH_EXEC_PID:"
 
-func (m *Manager) execSession(session *ssh.Session, cmdToRun string, timeout int, originalCommand string, ms *ManagedSession, sshConn *ssh.Client) (*protocol.ExecResult, error) {
+func (m *Manager) execSession(session *ssh.Session, cmdToRun string, timeout int, originalCommand string, ms *ManagedSession, sshConn *ssh.Client, stdin []byte) (*protocol.ExecResult, error) {
 	type result struct {
 		stdoutBuf []byte
 		stderrBuf []byte
@@ -449,6 +466,10 @@ func (m *Manager) execSession(session *ssh.Session, cmdToRun string, timeout int
 	// Buffered so the goroutine below never blocks sending the PID even if
 	// the timeout branch doesn't end up reading it (command finished first).
 	pidCh := make(chan int, 1)
+
+	if len(stdin) > 0 {
+		session.Stdin = bytes.NewReader(stdin)
+	}
 
 	go func() {
 		stdout, err := session.StdoutPipe()
