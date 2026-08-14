@@ -3,7 +3,11 @@ package update
 
 import (
 	"archive/tar"
+	"bufio"
+	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +19,8 @@ import (
 	"strings"
 	"time"
 )
+
+const sha256sumsAssetName = "SHA256SUMS"
 
 const DefaultAPIURL = "https://api.github.com/repos/forechoandlook/gssh/releases/latest"
 
@@ -76,22 +82,68 @@ func (c Client) CheckAndUpdate(currentVersion, executablePath string) (updated b
 
 	archiveName := fmt.Sprintf("gssh-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	archiveURL := ""
+	sumsURL := ""
 	for _, candidate := range latest.Assets {
 		if candidate.Name == archiveName {
 			archiveURL = candidate.BrowserDownloadURL
-			break
+		}
+		if candidate.Name == sha256sumsAssetName {
+			sumsURL = candidate.BrowserDownloadURL
 		}
 	}
 	if archiveURL == "" {
 		return false, latestVersion, fmt.Errorf("latest release has no %s asset", archiveName)
 	}
-	if err := c.installArchive(archiveURL, executablePath); err != nil {
+	if sumsURL == "" {
+		return false, latestVersion, fmt.Errorf("latest release has no %s asset; refusing to install unverified binaries", sha256sumsAssetName)
+	}
+	expectedSHA256, err := c.fetchExpectedChecksum(sumsURL, archiveName)
+	if err != nil {
+		return false, latestVersion, err
+	}
+	if err := c.installArchive(archiveURL, expectedSHA256, executablePath); err != nil {
 		return false, latestVersion, err
 	}
 	return true, latestVersion, nil
 }
 
-func (c Client) installArchive(archiveURL, executablePath string) error {
+// fetchExpectedChecksum downloads the SHA256SUMS asset and returns the hex
+// digest recorded for archiveName. The file format is the standard
+// `sha256sum` output: "<hex>  <filename>" per line.
+func (c Client) fetchExpectedChecksum(sumsURL, archiveName string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, sumsURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("create checksum request: %w", err)
+	}
+	req.Header.Set("User-Agent", "gssh-updater")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("download checksums: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download checksums: HTTP %d", resp.StatusCode)
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) != 2 {
+			continue
+		}
+		// sha256sum prefixes the filename with "*" for binary mode.
+		name := strings.TrimPrefix(fields[1], "*")
+		if name == archiveName {
+			return strings.ToLower(fields[0]), nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("read checksums: %w", err)
+	}
+	return "", fmt.Errorf("%s has no entry for %s", sha256sumsAssetName, archiveName)
+}
+
+func (c Client) installArchive(archiveURL, expectedSHA256, executablePath string) error {
 	req, err := http.NewRequest(http.MethodGet, archiveURL, nil)
 	if err != nil {
 		return fmt.Errorf("create binary download request: %w", err)
@@ -106,13 +158,24 @@ func (c Client) installArchive(archiveURL, executablePath string) error {
 		return fmt.Errorf("download binaries: HTTP %d", resp.StatusCode)
 	}
 
+	var archive bytes.Buffer
+	if _, err := io.Copy(&archive, resp.Body); err != nil {
+		return fmt.Errorf("download binaries: %w", err)
+	}
+
+	sum := sha256.Sum256(archive.Bytes())
+	got := hex.EncodeToString(sum[:])
+	if got != expectedSHA256 {
+		return fmt.Errorf("checksum mismatch for update archive: expected %s, got %s", expectedSHA256, got)
+	}
+
 	dir := filepath.Dir(executablePath)
 	tmpDir, err := os.MkdirTemp(dir, ".gssh-update-")
 	if err != nil {
 		return fmt.Errorf("create update directory: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
-	if err := extractPair(resp.Body, tmpDir); err != nil {
+	if err := extractPair(bytes.NewReader(archive.Bytes()), tmpDir); err != nil {
 		return err
 	}
 
