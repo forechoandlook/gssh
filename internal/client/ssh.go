@@ -410,18 +410,30 @@ func (s *SFTPClient) uploadFile(localPath, remotePath string) (int64, error) {
 		return 0, fmt.Errorf("failed to stat local file: %w", err)
 	}
 
-	remoteFile, err := s.Client.Create(remotePath)
+	// Write to a temp remote path and rename into place so a failed/aborted
+	// transfer never leaves a truncated file at remotePath.
+	tmpRemotePath := fmt.Sprintf("%s.gssh-tmp-%d", remotePath, time.Now().UnixNano())
+	remoteFile, err := s.Client.Create(tmpRemotePath)
 	if err != nil {
 		return 0, fmt.Errorf("failed to create remote file: %w", err)
 	}
-	defer remoteFile.Close()
 
-	written, err := io.Copy(remoteFile, localFile)
-	if err != nil {
-		return 0, fmt.Errorf("failed to upload file: %w", err)
+	written, copyErr := io.Copy(remoteFile, localFile)
+	closeErr := remoteFile.Close()
+	if copyErr != nil || closeErr != nil {
+		s.Client.Remove(tmpRemotePath)
+		if copyErr != nil {
+			return 0, fmt.Errorf("failed to upload file: %w", copyErr)
+		}
+		return 0, fmt.Errorf("failed to close remote file: %w", closeErr)
 	}
 
-	s.Client.Chmod(remotePath, localInfo.Mode())
+	s.Client.Chmod(tmpRemotePath, localInfo.Mode())
+
+	if err := s.Client.PosixRename(tmpRemotePath, remotePath); err != nil {
+		s.Client.Remove(tmpRemotePath)
+		return 0, fmt.Errorf("failed to finalize remote file: %w", err)
+	}
 
 	return written, nil
 }
@@ -486,20 +498,36 @@ func (s *SFTPClient) downloadFile(remotePath, localPath string) (int64, error) {
 	}
 	defer remoteFile.Close()
 
-	localFile, err := os.Create(localPath)
+	// Write to a temp file in the same directory and rename into place so a
+	// failed/aborted transfer never clobbers an existing localPath.
+	destDir := filepath.Dir(localPath)
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return 0, fmt.Errorf("failed to create local directory: %w", err)
+	}
+	tmpFile, err := os.CreateTemp(destDir, ".gssh-tmp-*")
 	if err != nil {
 		return 0, fmt.Errorf("failed to create local file: %w", err)
 	}
-	defer localFile.Close()
+	tmpPath := tmpFile.Name()
 
-	written, err := io.Copy(localFile, remoteFile)
-	if err != nil {
-		return 0, fmt.Errorf("failed to download file: %w", err)
+	written, copyErr := io.Copy(tmpFile, remoteFile)
+	closeErr := tmpFile.Close()
+	if copyErr != nil || closeErr != nil {
+		os.Remove(tmpPath)
+		if copyErr != nil {
+			return 0, fmt.Errorf("failed to download file: %w", copyErr)
+		}
+		return 0, fmt.Errorf("failed to close local file: %w", closeErr)
 	}
 
 	remoteInfo, err := s.Client.Stat(remotePath)
 	if err == nil {
-		os.Chmod(localPath, remoteInfo.Mode())
+		os.Chmod(tmpPath, remoteInfo.Mode())
+	}
+
+	if err := os.Rename(tmpPath, localPath); err != nil {
+		os.Remove(tmpPath)
+		return 0, fmt.Errorf("failed to finalize local file: %w", err)
 	}
 
 	return written, nil
