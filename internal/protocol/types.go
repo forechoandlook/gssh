@@ -14,10 +14,12 @@ type Session struct {
 }
 
 type Forward struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Local  int    `json:"local"`
-	Remote int    `json:"remote"`
+	ID      string `json:"id"`
+	Type    string `json:"type"`
+	Local   int    `json:"local"`
+	Remote  int    `json:"remote"`
+	Failed  bool   `json:"failed"`
+	LastErr string `json:"last_error,omitempty"`
 }
 
 type ExecResult struct {

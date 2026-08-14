@@ -829,9 +829,16 @@ func handleForwardList(socketPath string) error {
 		return nil
 	}
 
-	fmt.Println("ID,LOCAL,REMOTE,TYPE")
+	fmt.Println("ID,LOCAL,REMOTE,TYPE,STATUS")
 	for _, f := range forwards {
-		fmt.Printf("%s,%d,%d,%s\n", f.ID, f.Local, f.Remote, f.Type)
+		status := "active"
+		if f.Failed {
+			status = "failed"
+			if f.LastErr != "" {
+				status = fmt.Sprintf("failed: %s", f.LastErr)
+			}
+		}
+		fmt.Printf("%s,%d,%d,%s,%s\n", f.ID, f.Local, f.Remote, f.Type, status)
 	}
 
 	return nil

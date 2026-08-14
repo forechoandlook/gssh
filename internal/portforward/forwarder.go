@@ -25,6 +25,29 @@ type Forwarder struct {
 	closed      bool
 	wg          sync.WaitGroup
 	lifecycleMu sync.Mutex
+
+	// failed/lastErr record a Restart that could not rebind its listener
+	// (e.g. port still in TIME_WAIT). When failed is true, no accept-loop
+	// goroutine is running for this forwarder — it's dead until closed and
+	// re-created, not silently spinning forever.
+	failed  bool
+	lastErr error
+}
+
+// restartListenAttempts/Backoff bound how hard Restart retries binding a
+// local listener before giving up and marking the forwarder failed.
+const (
+	restartListenAttempts = 3
+	restartListenBackoff  = 500 * time.Millisecond
+)
+
+// Status reports whether the forwarder is currently able to accept
+// connections. failed=true means a Restart could not rebind its listener and
+// the forwarder is inert until closed and re-created.
+func (f *Forwarder) Status() (failed bool, lastErr error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.failed, f.lastErr
 }
 
 // NewForwarder creates a new port forwarder
@@ -306,27 +329,48 @@ func (f *Forwarder) Restart(sshClient *ssh.Client) {
 
 	f.closeLocked()
 
+	var listener net.Listener
+	var listenErr error
+	if f.Type == "local" {
+		addr := fmt.Sprintf("127.0.0.1:%d", f.LocalPort)
+		for attempt := 1; attempt <= restartListenAttempts; attempt++ {
+			listener, listenErr = net.Listen("tcp", addr)
+			if listenErr == nil {
+				break
+			}
+			if attempt < restartListenAttempts {
+				time.Sleep(restartListenBackoff)
+			}
+		}
+		if listenErr != nil {
+			log.Printf("[portforward] Failed to recreate listener on %s after %d attempts: %v", addr, restartListenAttempts, listenErr)
+		}
+	}
+
 	f.mu.Lock()
 	f.sshClient = sshClient
 	f.closed = false
 	f.conns = make(map[net.Conn]bool)
-	f.listener = nil
-
-	if f.Type == "local" {
-		addr := fmt.Sprintf("127.0.0.1:%d", f.LocalPort)
-		listener, err := net.Listen("tcp", addr)
-		if err == nil {
-			f.listener = listener
-		} else {
-			log.Printf("[portforward] Failed to recreate listener on %s: %v", addr, err)
-		}
-	}
+	f.listener = listener
+	f.failed = f.Type == "local" && listener == nil
+	f.lastErr = listenErr
 	f.mu.Unlock()
 
 	if f.Type == "local" {
+		if listener == nil {
+			// No listener to accept on and Restart won't be retried on its
+			// own — starting the accept loop here would just spin forever
+			// on a nil listener while looking alive. Stay closed/failed
+			// until the caller closes and re-creates the forward.
+			return
+		}
 		f.startLocalForward()
 	} else if f.Type == "remote" {
 		if err := f.startRemoteForward(); err != nil {
+			f.mu.Lock()
+			f.failed = true
+			f.lastErr = err
+			f.mu.Unlock()
 			log.Printf("[portforward] Failed to restore remote forward %d: %v", f.RemotePort, err)
 		}
 	}

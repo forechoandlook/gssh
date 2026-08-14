@@ -542,12 +542,18 @@ func (m *Manager) ListForwards() []*protocol.Forward {
 
 	result := make([]*protocol.Forward, 0, len(m.forwards))
 	for _, f := range m.forwards {
-		result = append(result, &protocol.Forward{
+		failed, lastErr := f.Status()
+		entry := &protocol.Forward{
 			ID:     f.ID,
 			Type:   f.Type,
 			Local:  f.LocalPort,
 			Remote: f.RemotePort,
-		})
+			Failed: failed,
+		}
+		if lastErr != nil {
+			entry.LastErr = lastErr.Error()
+		}
+		result = append(result, entry)
 	}
 	return result
 }
