@@ -3,7 +3,9 @@ package session
 import (
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -728,6 +730,19 @@ func (m *Manager) watchLoop(w *SyncWatch) {
 		w.mu.Unlock()
 		return
 	}
+	// fsnotify does not watch recursively; add every existing subdirectory
+	// so edits below the top level actually trigger a sync. Failing to add
+	// an individual subdirectory (e.g. permission denied) is non-fatal —
+	// keep watching everything else rather than aborting the whole watch.
+	_ = filepath.WalkDir(w.Source, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == w.Source || !d.IsDir() {
+			return nil
+		}
+		if addErr := watcher.Add(path); addErr != nil {
+			log.Printf("[sync] failed to watch %s: %v", path, addErr)
+		}
+		return nil
+	})
 
 	var debounceTimer *time.Timer
 	debounceCh := make(chan struct{}, 1)
@@ -746,6 +761,13 @@ func (m *Manager) watchLoop(w *SyncWatch) {
 			base := filepath.Base(event.Name)
 			if base == ".gssh-sync-local-manifest.json" || base == ".gsshignore" {
 				continue
+			}
+			if event.Op&fsnotify.Create != 0 {
+				if info, statErr := os.Stat(event.Name); statErr == nil && info.IsDir() {
+					if addErr := watcher.Add(event.Name); addErr != nil {
+						log.Printf("[sync] failed to watch new directory %s: %v", event.Name, addErr)
+					}
+				}
 			}
 			if debounceTimer != nil {
 				debounceTimer.Stop()
